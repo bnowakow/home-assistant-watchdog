@@ -134,7 +134,7 @@ sync-env-files:
 docker-data-permissions:
 	@mkdir -p ./docker-data/backup/postgres ./docker-data/postgres ./docker-data/data ./logs
 	@sudo chown $(LOCAL_UID):$(LOCAL_GID) ./logs/home-assistant-watchdog.log 2>/dev/null || true
-	@chmod -R a+rwX ./logs
+	@chmod a+rwX ./logs ./logs/home-assistant-watchdog.log 2>/dev/null || true
 	@docker run --rm -v "$(PWD)/docker-data:/work" alpine:3.20 \
 		sh -c "mkdir -p /work/postgres /work/data /work/backup/postgres && chown -R $(LOCAL_UID):$(LOCAL_GID) /work/backup && chmod 755 /work /work/postgres /work/data && chmod -R u+rwX,go-rwx /work/backup"
 

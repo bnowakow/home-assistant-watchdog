@@ -22,15 +22,17 @@ class SecurityConfig(
 		}
 
 		http
+			.with(VaadinSecurityConfigurer.vaadin()) { }
 			.authorizeHttpRequests { auth ->
 				auth
 					.requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-			}
-			.with(VaadinSecurityConfigurer.vaadin()) { vaadin ->
-				vaadin.loginView("/oauth2/authorization/google")
+					.requestMatchers("/**").permitAll()
 			}
 			.oauth2Login { }
 			.logout { logout ->
+				logout.logoutRequestMatcher { request ->
+					request.requestURI == "/logout" && request.method == "GET"
+				}
 				logout.logoutSuccessUrl("/")
 			}
 

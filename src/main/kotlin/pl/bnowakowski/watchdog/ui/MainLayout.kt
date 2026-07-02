@@ -4,6 +4,8 @@ import com.vaadin.flow.component.applayout.AppLayout
 import com.vaadin.flow.component.applayout.DrawerToggle
 import com.vaadin.flow.component.AttachEvent
 import com.vaadin.flow.component.DetachEvent
+import com.vaadin.flow.component.button.Button
+import com.vaadin.flow.component.UI
 import com.vaadin.flow.component.html.Div
 import com.vaadin.flow.component.html.H1
 import com.vaadin.flow.component.html.Nav
@@ -14,16 +16,20 @@ import com.vaadin.flow.component.progressbar.ProgressBar
 import com.vaadin.flow.component.sidenav.SideNav
 import com.vaadin.flow.component.sidenav.SideNavItem
 import com.vaadin.flow.router.Layout
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import com.vaadin.flow.shared.Registration
-import jakarta.annotation.security.PermitAll
 import pl.bnowakowski.watchdog.checks.CheckRunProgressTracker
+import pl.bnowakowski.watchdog.security.CurrentAppUserService
+import pl.bnowakowski.watchdog.security.SecurityProperties
 import pl.bnowakowski.watchdog.version.AppBuildProperties
 
 @Layout
-@PermitAll
+@AnonymousAllowed
 class MainLayout(
 	private val progressTracker: CheckRunProgressTracker,
 	private val buildProperties: AppBuildProperties,
+	private val currentAppUserService: CurrentAppUserService,
+	private val securityProperties: SecurityProperties,
 ) : AppLayout() {
 	private val progressText = Span()
 	private val progressBar = ProgressBar(0.0, 1.0)
@@ -52,6 +58,7 @@ class MainLayout(
 					.set("margin", "0")
 			},
 			progressIndicator,
+			authButton(),
 		)
 		addToDrawer(
 			Scroller(
@@ -69,6 +76,20 @@ class MainLayout(
 			buildVersionBadge(),
 		)
 		updateCheckProgress()
+	}
+
+	private fun authButton(): Button {
+		val button = if (currentAppUserService.isAuthenticated()) {
+			Button("Logout") { navigate("/logout") }
+		} else {
+			Button("Login") { navigate("/oauth2/authorization/google") }
+		}
+		button.isVisible = securityProperties.enabled
+		return button
+	}
+
+	private fun navigate(path: String) {
+		UI.getCurrent().page.setLocation(path)
 	}
 
 	override fun onAttach(attachEvent: AttachEvent) {

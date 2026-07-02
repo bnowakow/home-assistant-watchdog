@@ -24,7 +24,7 @@ Project documentation, specifications, and implementation plans.
   provider such as Zigbee2MQTT or Home Assistant. Existing devices with the same provider/external
   id are skipped.
 - Devices can be manually registered in the application from **Devices**. Choose the provider,
-  enter the external provider id, provide model metadata, and set power source/criticality.
+  enter the external provider id, provide the model key/name, and set power source/criticality.
   Zigbee2MQTT devices require an IEEE address; when left blank, the UI uses the external id as
   the IEEE address. After creating a device, assign it to a homogeneous group from **Groups** and
   configure rules on that group.
@@ -39,8 +39,11 @@ Project documentation, specifications, and implementation plans.
 - Runtime scheduling can be disabled independently from the checker with
   `WATCHDOG_CHECK_SCHEDULED_ENABLED=false`. Set `WATCHDOG_CHECK_RUN_ON_STARTUP=true` to queue one
   scheduled check when the application is ready; `WATCHDOG_CHECK_RUN_TIMEOUT` bounds each run.
-- Default fix cooldowns use `WATCHDOG_FIX_DEFAULT_COOLDOWN_SECONDS`. Rule-level cooldown,
-  retry, and missing-property retry columns can override the deployment defaults.
+- Runtime defaults for fixes come from `WATCHDOG_FIX_DEFAULT_RETRY_COUNT`,
+  `WATCHDOG_FIX_DEFAULT_RETRY_DELAY_SECONDS`, and `WATCHDOG_FIX_DEFAULT_COOLDOWN_SECONDS`.
+  The sample `.env` raises the retry count and retry delay for local testing, but the application
+  defaults remain `1`, `10s`, and `300s`. Rule-level cooldown, retry, and missing-property retry
+  columns can override the deployment defaults.
 - `make docker-pg-backup` dumps the Compose PostgreSQL database into
   `docker-data/backup/postgres/`.
 - `make docker-pg-restore` opens an ncurses backup picker and restores the selected zip.

@@ -9,14 +9,14 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.router.BeforeEnterEvent
 import com.vaadin.flow.router.BeforeEnterObserver
 import com.vaadin.flow.router.Route
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import java.time.Instant
 import org.springframework.data.repository.findByIdOrNull
 import pl.bnowakowski.watchdog.persistence.DeviceRepository
 import pl.bnowakowski.watchdog.rules.EffectiveRuleResolver
 
 @Route("devices/:deviceId", layout = MainLayout::class)
-@PermitAll
+@AnonymousAllowed
 class DeviceDetailView(
 	private val deviceRepository: DeviceRepository,
 	private val effectiveRuleResolver: EffectiveRuleResolver,

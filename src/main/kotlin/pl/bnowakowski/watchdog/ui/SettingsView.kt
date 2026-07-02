@@ -4,7 +4,7 @@ import com.vaadin.flow.component.html.H2
 import com.vaadin.flow.component.html.Paragraph
 import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.router.Route
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import pl.bnowakowski.watchdog.checks.CheckProperties
 import pl.bnowakowski.watchdog.history.ParameterHistoryProperties
 import pl.bnowakowski.watchdog.notifications.NotificationProperties
@@ -13,7 +13,7 @@ import pl.bnowakowski.watchdog.provider.zigbee2mqtt.MqttProperties
 import pl.bnowakowski.watchdog.provider.zigbee2mqtt.Zigbee2MqttProperties
 
 @Route("settings", layout = MainLayout::class)
-@PermitAll
+@AnonymousAllowed
 class SettingsView(
 	private val checkProperties: CheckProperties,
 	private val mqttProperties: MqttProperties,

@@ -9,17 +9,22 @@ import com.vaadin.flow.component.orderedlayout.HorizontalLayout
 import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.component.shared.Tooltip
 import com.vaadin.flow.router.Route
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.router.RouteAlias
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import pl.bnowakowski.watchdog.checks.CheckRunBackgroundRunner
 import pl.bnowakowski.watchdog.checks.CheckRunStartResult
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
+import pl.bnowakowski.watchdog.security.CurrentAppUserService
 
 @Route("dashboard", layout = MainLayout::class)
-@PermitAll
+@RouteAlias("", layout = MainLayout::class)
+@AnonymousAllowed
 class DashboardView(
 	private val uiQueries: UiQueries,
 	private val checkRunBackgroundRunner: CheckRunBackgroundRunner,
+	private val currentAppUserService: CurrentAppUserService,
 ) : VerticalLayout() {
+	private val authenticated = currentAppUserService.isAuthenticated()
 	private val statusGrid = Grid(DeviceStatusRow::class.java, false)
 
 	init {
@@ -38,6 +43,17 @@ class DashboardView(
 		val statuses = uiQueries.latestDeviceStatuses()
 		val lastRun = uiQueries.latestCheckRun()
 		statusGrid.setItems(statuses)
+		val runButton = Button("Run check now") {
+			runCatching { checkRunBackgroundRunner.startCheck(CheckRunTriggerType.MANUAL) }
+				.onSuccess {
+					when (it) {
+						CheckRunStartResult.STARTED -> Notification.show("Check started")
+						CheckRunStartResult.ALREADY_RUNNING -> Notification.show("A check is already running")
+					}
+				}
+				.onFailure { Notification.show("Check failed: ${it.message}") }
+			refresh()
+		}.apply { isVisible = authenticated }
 		add(
 			HorizontalLayout(
 				summary("Healthy", statuses.count { it.status == "HEALTHY" }.toString()),
@@ -50,17 +66,7 @@ class DashboardView(
 				Span("Last check: ${lastRun?.status ?: "none"} ${UiDateTimes.relativeText(lastRun?.finishedAt ?: lastRun?.startedAt)}").apply {
 					lastRun?.let { Tooltip.forComponent(this).withText(UiDateTimes.timestampText(it.finishedAt ?: it.startedAt)) }
 				},
-				Button("Run check now") {
-					runCatching { checkRunBackgroundRunner.startCheck(CheckRunTriggerType.MANUAL) }
-						.onSuccess {
-							when (it) {
-								CheckRunStartResult.STARTED -> Notification.show("Check started")
-								CheckRunStartResult.ALREADY_RUNNING -> Notification.show("A check is already running")
-							}
-						}
-						.onFailure { Notification.show("Check failed: ${it.message}") }
-					refresh()
-				},
+				runButton,
 			),
 			H2("Critical alerts"),
 			Grid(DeviceStatusRow::class.java, false).apply {

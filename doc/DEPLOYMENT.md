@@ -63,8 +63,10 @@ Enable writes gradually.
    make docker-springboot-logs
    ```
 
-Deployment defaults for fixes are `WATCHDOG_FIX_DEFAULT_RETRY_COUNT`,
-`WATCHDOG_FIX_DEFAULT_RETRY_DELAY_SECONDS`, and `WATCHDOG_FIX_DEFAULT_COOLDOWN_SECONDS`. Group
+Application defaults for fixes are `WATCHDOG_FIX_DEFAULT_RETRY_COUNT=1`,
+`WATCHDOG_FIX_DEFAULT_RETRY_DELAY_SECONDS=10`, and
+`WATCHDOG_FIX_DEFAULT_COOLDOWN_SECONDS=300`. The sample `.env` increases the retry count and delay
+for local experimentation, but those values are still overridden explicitly per environment. Group
 rules can override retry and cooldown behavior per checked property.
 
 ## Critical Pushover Alerts
@@ -114,7 +116,8 @@ If growth is too high, reduce `WATCHDOG_PARAMETER_HISTORY_RETENTION_DAYS` or kee
    ```sh
    make docker-upgrade
    ```
-   Use `make docker-upgrade-no-cache` if you suspect a bad Docker cache.
+   This also prunes unused Docker system data before rebuilding. Use
+   `make docker-upgrade-no-cache` if you suspect a bad Docker cache.
 7. Put a reverse proxy in front of `${APP_PORT}` if exposing the UI beyond localhost, enable
    `APP_SECURITY_ENABLED=true`, configure Google OAuth credentials, and set
    `SESSION_COOKIE_SECURE=true` when served over HTTPS.

@@ -15,24 +15,25 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.component.shared.Tooltip
 import com.vaadin.flow.data.renderer.ComponentRenderer
 import com.vaadin.flow.router.Route
-import com.vaadin.flow.router.RouteAlias
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import pl.bnowakowski.watchdog.checks.CheckRunBackgroundRunner
 import pl.bnowakowski.watchdog.checks.CheckRunProgressTracker
 import pl.bnowakowski.watchdog.checks.CheckRunStartResult
 import pl.bnowakowski.watchdog.domain.CheckRunStatus
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
 import pl.bnowakowski.watchdog.domain.RuleCheckStatus
+import pl.bnowakowski.watchdog.security.CurrentAppUserService
 import tools.jackson.databind.JsonNode
 
-@Route("", layout = MainLayout::class)
-@RouteAlias("checks", layout = MainLayout::class)
-@PermitAll
+@Route("checks", layout = MainLayout::class)
+@AnonymousAllowed
 class ChecksView(
 	private val uiQueries: UiQueries,
 	private val checkRunBackgroundRunner: CheckRunBackgroundRunner,
 	private val progressTracker: CheckRunProgressTracker,
+	private val currentAppUserService: CurrentAppUserService,
 ) : VerticalLayout() {
+	private val authenticated = currentAppUserService.isAuthenticated()
 	private val grid = Grid(CheckRunRow::class.java, false)
 	private val detail = VerticalLayout()
 	private val deviceResultsGrid = Grid(CheckRunDeviceResultRow::class.java, false)
@@ -45,11 +46,8 @@ class ChecksView(
 		configureRunsGrid()
 		configureDetailGrids()
 		detail.setWidthFull()
-		add(
-			Button("Run check now") { startManualCheck() },
-			grid,
-			detail,
-		)
+		val runButton = Button("Run check now") { startManualCheck() }.apply { isVisible = authenticated }
+		add(runButton, grid, detail)
 		expand(detail)
 		refresh()
 	}
@@ -69,6 +67,10 @@ class ChecksView(
 	}
 
 	private fun startManualCheck() {
+		if (!currentAppUserService.isAuthenticated()) {
+			Notification.show("Log in to run checks manually")
+			return
+		}
 		runCatching { checkRunBackgroundRunner.startCheck(CheckRunTriggerType.MANUAL) }
 			.onSuccess {
 				when (it) {

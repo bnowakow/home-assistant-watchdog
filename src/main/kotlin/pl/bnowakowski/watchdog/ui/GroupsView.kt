@@ -17,7 +17,7 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.component.textfield.IntegerField
 import com.vaadin.flow.component.textfield.TextField
 import com.vaadin.flow.router.Route
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import java.time.Instant
 import org.springframework.data.repository.findByIdOrNull
 import pl.bnowakowski.watchdog.domain.CheckMode
@@ -33,13 +33,14 @@ import pl.bnowakowski.watchdog.persistence.DeviceGroupRuleRepository
 import pl.bnowakowski.watchdog.persistence.DeviceRepository
 import pl.bnowakowski.watchdog.provider.DeviceProviderRegistry
 import pl.bnowakowski.watchdog.provider.UnknownDeviceProviderException
+import pl.bnowakowski.watchdog.security.CurrentAppUserService
 import pl.bnowakowski.watchdog.service.DeviceGroupService
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.databind.node.JsonNodeFactory
 
 @Route("groups", layout = MainLayout::class)
-@PermitAll
+@AnonymousAllowed
 class GroupsView(
 	private val groupRepository: DeviceGroupRepository,
 	private val ruleRepository: DeviceGroupRuleRepository,
@@ -48,7 +49,9 @@ class GroupsView(
 	private val uiQueries: UiQueries,
 	private val providerRegistry: DeviceProviderRegistry,
 	private val objectMapper: ObjectMapper,
+	private val currentAppUserService: CurrentAppUserService,
 ) : VerticalLayout() {
+	private val authenticated = currentAppUserService.isAuthenticated()
 	private val groups = Grid(DeviceGroup::class.java, false)
 	private val groupMembers = Grid(Device::class.java, false)
 	private val rules = Grid(DeviceGroupRule::class.java, false)
@@ -118,16 +121,11 @@ class GroupsView(
 		configureGroups()
 		configureGroupMembers()
 		configureRules()
-		add(
-			groupEditor(),
-			selectedGroupEditor(),
-			groups,
-			membershipEditor(),
-			H3("Group devices"),
-			groupMembers,
-			ruleEditor(),
-			rules,
-		)
+		add(groups)
+		if (authenticated) {
+			add(groupEditor(), selectedGroupEditor(), membershipEditor(), ruleEditor())
+		}
+		add(H3("Group devices"), groupMembers, rules)
 		expand(groups, groupMembers, rules)
 		refresh()
 	}
@@ -142,17 +140,21 @@ class GroupsView(
 			selectGroup(event.item)
 		}
 		groups.addComponentColumn { group ->
-			HorizontalLayout(
-				Button(if (group.enabled) "Disable" else "Enable") {
-					groupRepository.save(group.copy(enabled = !group.enabled))
-					refresh()
-				},
-				Button("Delete") {
-					confirmDeleteGroup(group)
-				}.apply {
-					addThemeVariants(ButtonVariant.LUMO_ERROR)
-				},
-			)
+			if (!authenticated) {
+				HorizontalLayout(Button("Detail") { selectGroup(group) })
+			} else {
+				HorizontalLayout(
+					Button(if (group.enabled) "Disable" else "Enable") {
+						groupRepository.save(group.copy(enabled = !group.enabled))
+						refresh()
+					},
+					Button("Delete") {
+						confirmDeleteGroup(group)
+					}.apply {
+						addThemeVariants(ButtonVariant.LUMO_ERROR)
+					},
+				)
+			}
 		}.setHeader("Actions")
 		groups.setSizeFull()
 	}
@@ -176,38 +178,42 @@ class GroupsView(
 		rules.addColumn(DeviceGroupRule::severity).setHeader("Severity")
 		rules.addColumn { if (it.enabled) "Enabled" else "Disabled" }.setHeader("State")
 		rules.addComponentColumn { rule ->
-			HorizontalLayout(
-				Button("Edit") {
-					selectedRule = rule
-					loadRuleEditor(rule)
-					Notification.show("Rule loaded for editing")
-				},
-				Button(if (rule.enabled) "Disable" else "Enable") {
-					ruleRepository.save(rule.copy(enabled = !rule.enabled))
-					refreshRules()
-				},
-				Button("Remove") {
-					val ruleId = rule.id
-					if (ruleId == null) {
-						Notification.show("Rule has not been persisted yet")
-						return@Button
-					}
-					ConfirmDialog().apply {
-						setHeader("Remove rule")
-						setText("Remove ${rule.ruleType} rule for ${rule.propertyPath ?: "this group"}?")
-						setCancelable(true)
-						setConfirmText("Remove")
-						setConfirmButtonTheme("error primary")
-						addConfirmListener {
-							ruleRepository.deleteById(ruleId)
-							Notification.show("Rule removed")
-							refreshRules()
+			if (!authenticated) {
+				HorizontalLayout()
+			} else {
+				HorizontalLayout(
+					Button("Edit") {
+						selectedRule = rule
+						loadRuleEditor(rule)
+						Notification.show("Rule loaded for editing")
+					},
+					Button(if (rule.enabled) "Disable" else "Enable") {
+						ruleRepository.save(rule.copy(enabled = !rule.enabled))
+						refreshRules()
+					},
+					Button("Remove") {
+						val ruleId = rule.id
+						if (ruleId == null) {
+							Notification.show("Rule has not been persisted yet")
+							return@Button
 						}
-					}.open()
-				}.apply {
-					addThemeVariants(ButtonVariant.LUMO_ERROR)
-				},
-			)
+						ConfirmDialog().apply {
+							setHeader("Remove rule")
+							setText("Remove ${rule.ruleType} rule for ${rule.propertyPath ?: "this group"}?")
+							setCancelable(true)
+							setConfirmText("Remove")
+							setConfirmButtonTheme("error primary")
+							addConfirmListener {
+								ruleRepository.deleteById(ruleId)
+								Notification.show("Rule removed")
+								refreshRules()
+							}
+						}.open()
+					}.apply {
+						addThemeVariants(ButtonVariant.LUMO_ERROR)
+					},
+				)
+			}
 		}.setHeader("Actions")
 		rules.setSizeFull()
 	}
@@ -222,36 +228,41 @@ class GroupsView(
 		groupMembers.addColumn { if (it.enabled) "Enabled" else "Disabled" }.setHeader("Monitoring")
 		groupMembers.addComponentColumn { checksStatusCell(it.skipChecks) }.setHeader("Checks")
 		groupMembers.addComponentColumn { device ->
-			HorizontalLayout(
-				Button("Detail") { ui.ifPresent { ui -> device.id?.let { ui.navigate("devices/$it") } } },
-				Button(if (device.skipChecks) "Check" else "Skip") {
-					deviceRepository.save(device.copy(skipChecks = !device.skipChecks, updatedAt = Instant.now()))
-					Notification.show(
-						if (device.skipChecks) {
-							"Device checks resumed"
-						} else {
-							"Device will be skipped in check runs"
-						},
-					)
-					refreshGroupMembers()
-				},
-				Button("Remove") {
-					val groupId = selectedGroup?.id
-					val deviceId = device.id
-					if (groupId != null && deviceId != null) {
-						uiQueries.removeMembership(deviceId, groupId)
-						Notification.show("Device removed from group")
-						refresh()
-					}
-				}.apply {
-					addThemeVariants(ButtonVariant.LUMO_ERROR)
-				},
-			)
+			if (!authenticated) {
+				HorizontalLayout(Button("Detail") { ui.ifPresent { ui -> device.id?.let { ui.navigate("devices/$it") } } })
+			} else {
+				HorizontalLayout(
+					Button("Detail") { ui.ifPresent { ui -> device.id?.let { ui.navigate("devices/$it") } } },
+					Button(if (device.skipChecks) "Check" else "Skip") {
+						deviceRepository.save(device.copy(skipChecks = !device.skipChecks, updatedAt = Instant.now()))
+						Notification.show(
+							if (device.skipChecks) {
+								"Device checks resumed"
+							} else {
+								"Device will be skipped in check runs"
+							},
+						)
+						refreshGroupMembers()
+					},
+					Button("Remove") {
+						val groupId = selectedGroup?.id
+						val deviceId = device.id
+						if (groupId != null && deviceId != null) {
+							uiQueries.removeMembership(deviceId, groupId)
+							Notification.show("Device removed from group")
+							refresh()
+						}
+					}.apply {
+						addThemeVariants(ButtonVariant.LUMO_ERROR)
+					},
+				)
+			}
 		}.setHeader("Actions").setAutoWidth(true)
 		groupMembers.setSizeFull()
 	}
 
 	private fun groupEditor(): HorizontalLayout {
+		if (!authenticated) return HorizontalLayout()
 		val name = TextField("Name")
 		val priority = IntegerField("Priority").apply { value = 0 }
 		return HorizontalLayout(
@@ -272,6 +283,7 @@ class GroupsView(
 	}
 
 	private fun selectedGroupEditor(): HorizontalLayout {
+		if (!authenticated) return HorizontalLayout()
 		selectedGroupName.placeholder = "Select a group"
 		val save = Button("Save name") {
 			val group = selectedGroup
@@ -305,6 +317,7 @@ class GroupsView(
 	}
 
 	private fun membershipEditor(): HorizontalLayout {
+		if (!authenticated) return HorizontalLayout()
 		val device = ComboBox<Device>("Device").apply {
 			setItemLabelGenerator(::deviceOptionLabel)
 			setWidth("min(760px, 100%)")
@@ -365,6 +378,7 @@ class GroupsView(
 	}
 
 	private fun ruleEditor(): Component {
+		if (!authenticated) return VerticalLayout()
 		val addRule = Button("Add rule") {
 			val group = selectedGroup
 			if (group?.id == null) {
@@ -514,6 +528,7 @@ class GroupsView(
 	}
 
 	private fun confirmDeleteGroup(group: DeviceGroup) {
+		if (!authenticated) return
 		val groupId = group.id
 		if (groupId == null) {
 			Notification.show("Group has not been persisted yet")

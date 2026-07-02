@@ -4,6 +4,7 @@
 package pl.bnowakowski.watchdog.security
 
 import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.oauth2.core.user.OAuth2User
 import org.springframework.stereotype.Service
 import pl.bnowakowski.watchdog.notifications.NotificationQueries
@@ -12,6 +13,11 @@ import pl.bnowakowski.watchdog.notifications.NotificationQueries
 class CurrentAppUserService(
 	private val queries: NotificationQueries,
 ) {
+	fun isAuthenticated(): Boolean {
+		val authentication = SecurityContextHolder.getContext().authentication ?: return false
+		return authentication.isAuthenticated && authentication !is AnonymousAuthenticationToken
+	}
+
 	fun currentAppUserId(): Long =
 		queries.ensureAppUser(currentEmail())
 

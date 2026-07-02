@@ -699,6 +699,11 @@ x-business-rules:
 x-ui:
   routes:
     - route: /
+      name: Checks
+      requirements:
+        - List check runs and drill into per-device/rule results.
+        - Provide manual "Run check now" action.
+    - route: /dashboard
       name: Dashboard
       requirements:
         - Show healthy/degraded/offline totals.
@@ -740,7 +745,6 @@ x-ui:
       requirements:
         - Configure per-user Pushover user key and optional Pushover device targets.
         - Save Pushover user keys encrypted at rest and show only a suffix/summary after saving.
-        - Send test notification.
         - Show notification history.
     - route: /settings
       name: Settings
@@ -748,8 +752,7 @@ x-ui:
         - Show effective scheduler configuration.
         - Show effective notification configuration.
         - Show provider configuration status for MQTT and Home Assistant.
-        - Runtime configuration is deployment/environment driven in v1; editable persisted runtime
-          settings are a future extension.
+        - The page is read-only in v1; runtime configuration is deployment/environment driven.
   ruleEditor:
     requirements:
       - For a non-empty group, load selectable rule attributes from any member device because all
@@ -771,7 +774,20 @@ x-configuration:
       default: "5433"
     - name: APP_PORT
       required: false
-      default: "8080"
+      default: "8090"
+    - name: APP_SECURITY_ENABLED
+      required: false
+      default: "false"
+    - name: SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_ID
+      required: false
+    - name: SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET
+      required: false
+    - name: SESSION_COOKIE_SECURE
+      required: false
+      default: "false"
+    - name: SERVER_SERVLET_SESSION_TIMEOUT
+      required: false
+      default: "30m"
     - name: WATCHDOG_MQTT_ENABLED
       required: false
       default: "true"
@@ -797,11 +813,22 @@ x-configuration:
     - name: WATCHDOG_HOME_ASSISTANT_SKIP_CERTIFICATE_CHECKS
       required: false
       default: "false"
-    - name: WATCHDOG_PUSHOVER_ENABLED
+    - name: APP_NOTIFICATIONS_ENABLED
       required: false
       default: "false"
-    - name: WATCHDOG_PUSHOVER_APP_TOKEN
+    - name: APP_NOTIFICATIONS_PUSHOVER_USER_KEY_ENCRYPTION_SECRET
       required: false
+    - name: APP_NOTIFICATIONS_PUSHOVER_APP_TOKEN
+      required: false
+    - name: APP_NOTIFICATIONS_PUSHOVER_BASE_URL
+      required: false
+      default: "https://api.pushover.net"
+    - name: APP_NOTIFICATIONS_PUSHOVER_CONNECT_TIMEOUT
+      required: false
+      default: "3s"
+    - name: APP_NOTIFICATIONS_PUSHOVER_READ_TIMEOUT
+      required: false
+      default: "5s"
     - name: WATCHDOG_PARAMETER_HISTORY_RETENTION_DAYS
       required: false
       default: "365"

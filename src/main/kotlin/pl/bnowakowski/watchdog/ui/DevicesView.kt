@@ -1,5 +1,6 @@
 package pl.bnowakowski.watchdog.ui
 
+import com.vaadin.flow.component.Component
 import com.vaadin.flow.component.button.Button
 import com.vaadin.flow.component.checkbox.Checkbox
 import com.vaadin.flow.component.combobox.ComboBox
@@ -9,23 +10,26 @@ import com.vaadin.flow.component.orderedlayout.HorizontalLayout
 import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.component.textfield.TextField
 import com.vaadin.flow.router.Route
-import jakarta.annotation.security.PermitAll
+import com.vaadin.flow.server.auth.AnonymousAllowed
 import pl.bnowakowski.watchdog.domain.Criticality
 import pl.bnowakowski.watchdog.domain.Device
 import pl.bnowakowski.watchdog.domain.PowerSource
 import pl.bnowakowski.watchdog.domain.ProviderType
 import pl.bnowakowski.watchdog.persistence.DeviceRepository
+import pl.bnowakowski.watchdog.security.CurrentAppUserService
 import pl.bnowakowski.watchdog.service.DeviceDiscoveryImportService
 import pl.bnowakowski.watchdog.service.DeviceInventoryService
 
 @Route("devices", layout = MainLayout::class)
-@PermitAll
+@AnonymousAllowed
 class DevicesView(
 	private val deviceRepository: DeviceRepository,
 	private val deviceDiscoveryImportService: DeviceDiscoveryImportService,
 	private val deviceInventoryService: DeviceInventoryService,
 	private val uiQueries: UiQueries,
+	private val currentAppUserService: CurrentAppUserService,
 ) : VerticalLayout() {
+	private val authenticated = currentAppUserService.isAuthenticated()
 	private val grid = Grid(Device::class.java, false)
 	private val editor = VerticalLayout().apply {
 		setWidthFull()
@@ -45,27 +49,39 @@ class DevicesView(
 		grid.addColumn(UiDateTimes.relativeRenderer<Device> { it.lastSeenAt }).setHeader("Last seen").setAutoWidth(true)
 		grid.addColumn { if (it.enabled) "Enabled" else "Disabled" }.setHeader("Monitoring")
 		grid.addComponentColumn { device ->
-			HorizontalLayout(
+			val actions = mutableListOf(
 				Button("Detail") { ui.ifPresent { ui -> device.id?.let { ui.navigate("devices/$it") } } },
-				Button(if (device.enabled) "Disable" else "Enable") {
+			)
+			if (authenticated) {
+				actions += Button(if (device.enabled) "Disable" else "Enable") {
 					deviceRepository.save(device.copy(enabled = !device.enabled))
 					refresh()
-				},
-				Button("Edit") { openEditor(device) },
-			)
+				}
+				actions += Button("Edit") { openEditor(device) }
+			}
+			HorizontalLayout(*actions.toTypedArray())
 		}.setHeader("Actions").setAutoWidth(true)
 		grid.height = "auto"
 		grid.setAllRowsVisible(true)
-		add(importDeviceEditor(), createDeviceEditor(), editor, grid)
+		val content = arrayListOf<Component>(importDeviceEditor(), createDeviceEditor())
+		if (authenticated) {
+			content += editor
+		}
+		content += grid
+		add(*content.toTypedArray())
 		refresh()
 	}
 
 	private fun importDeviceEditor(): HorizontalLayout {
+		if (!authenticated) {
+			return HorizontalLayout()
+		}
 		val provider = ComboBox<ProviderType>("Import from").apply {
 			setItems(*ProviderType.entries.toTypedArray())
 			placeholder = "All providers"
 		}
 		val import = Button("Import discovered devices") {
+			if (!requireLogin("import discovered devices")) return@Button
 			runCatching {
 				deviceDiscoveryImportService.importDiscoveredDevices(provider.value)
 			}.onSuccess { report ->
@@ -83,6 +99,9 @@ class DevicesView(
 	}
 
 	private fun createDeviceEditor(): VerticalLayout {
+		if (!authenticated) {
+			return VerticalLayout()
+		}
 		val provider = ComboBox<ProviderType>("Provider").apply {
 			setItems(*ProviderType.entries.toTypedArray())
 			value = ProviderType.ZIGBEE2MQTT
@@ -103,6 +122,7 @@ class DevicesView(
 		}
 		val enabled = Checkbox("Enabled").apply { value = true }
 		val create = Button("Create device") {
+			if (!requireLogin("create devices")) return@Button
 			val selectedProvider = provider.value ?: ProviderType.ZIGBEE2MQTT
 			val externalId = providerDeviceId.value.trim()
 			val fallbackName = displayName.value.trim()
@@ -147,6 +167,9 @@ class DevicesView(
 	}
 
 	private fun openEditor(device: Device) {
+		if (!authenticated) {
+			return
+		}
 		editor.removeAll()
 		val name = TextField("Display name").apply { value = device.displayName }
 		val power = ComboBox<PowerSource>("Power").apply {
@@ -158,6 +181,7 @@ class DevicesView(
 			value = device.criticality
 		}
 		val save = Button("Save") {
+			if (!requireLogin("edit devices")) return@Button
 			deviceRepository.save(
 				device.copy(
 					displayName = name.value.trim().ifBlank { device.displayName },
@@ -170,6 +194,14 @@ class DevicesView(
 		}
 		editor.add(HorizontalLayout(name, power, criticality, save))
 		editor.isVisible = true
+	}
+
+	private fun requireLogin(action: String): Boolean {
+		if (currentAppUserService.isAuthenticated()) {
+			return true
+		}
+		Notification.show("Log in to $action")
+		return false
 	}
 
 	private fun refresh() {
