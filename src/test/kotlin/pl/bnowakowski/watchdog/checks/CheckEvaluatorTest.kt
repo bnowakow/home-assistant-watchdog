@@ -60,7 +60,6 @@ class CheckEvaluatorTest {
 
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
 		assertEquals(RuleCheckStatus.MATCH, result.ruleResults.single().status)
-		verify(provider).triggerActiveCheck(device)
 	}
 
 	@Test
@@ -125,8 +124,8 @@ class CheckEvaluatorTest {
 		)
 
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
-		verify(provider).triggerActiveCheck(device)
-		verify(provider, never()).refreshProperties(device, setOf("operation_mode_right"))
+		verify(provider).triggerActiveChecks(listOf(device))
+		verify(provider, never()).refreshProperties(mapOf(device to setOf("operation_mode_right")))
 	}
 
 	@Test
@@ -172,7 +171,7 @@ class CheckEvaluatorTest {
 		assertEquals(DeviceCheckStatus.NOT_RECEIVED, result.status)
 		assertTrue(result.message!!.contains("did not receive a fresh MQTT update"))
 		assertEquals(RuleCheckStatus.ERROR, result.ruleResults.single().status)
-		verify(provider, times(2)).triggerActiveCheck(device)
+		verify(provider, times(2)).triggerActiveChecks(listOf(device))
 	}
 
 	@Test
@@ -193,7 +192,7 @@ class CheckEvaluatorTest {
 
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
 		assertEquals(RuleCheckStatus.MATCH, result.ruleResults.single().status)
-		verify(provider).refreshProperties(device, setOf("state_right"))
+		verify(provider).refreshProperties(mapOf(device to setOf("state_right")))
 	}
 
 	@Test
@@ -214,7 +213,74 @@ class CheckEvaluatorTest {
 
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
 		assertEquals(RuleCheckStatus.MATCH, result.ruleResults.single().status)
-		verify(provider).refreshProperties(device, setOf("operation_mode_left"))
+		verify(provider).refreshProperties(mapOf(device to setOf("operation_mode_left")))
+	}
+
+	@Test
+	fun `batches missing property refreshes across devices`() {
+		val left = device(providerDeviceId = "0xleft", displayName = "Left Switch")
+		val right = device(providerDeviceId = "0xright", displayName = "Right Switch")
+		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.readSnapshot(left)).thenReturn(
+			snapshot(left, emptyMap()),
+			snapshot(left, mapOf("state_right" to objectMapper.readTree(""""ON""""))),
+		)
+		whenever(provider.readSnapshot(right)).thenReturn(
+			snapshot(right, emptyMap()),
+			snapshot(right, mapOf("state_right" to objectMapper.readTree(""""OFF""""))),
+		)
+
+		val results = evaluator().evaluateAll(
+			listOf(
+				EffectiveRulesView(left, listOf(rule(device = left, propertyPath = "state_right", expectedJson = """"ON""""))),
+				EffectiveRulesView(right, listOf(rule(device = right, propertyPath = "state_right", expectedJson = """"OFF""""))),
+			),
+		)
+
+		assertEquals(listOf(DeviceCheckStatus.HEALTHY, DeviceCheckStatus.HEALTHY), results.map { it.status })
+		verify(provider).refreshProperties(
+			mapOf(
+				left to setOf("state_right"),
+				right to setOf("state_right"),
+			),
+		)
+	}
+
+	@Test
+	fun `uses exponential backoff for missing property retries`() {
+		val device = device()
+		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.readSnapshot(device)).thenReturn(
+			snapshot(device, emptyMap()),
+			snapshot(device, emptyMap()),
+			snapshot(device, emptyMap()),
+		)
+		val sleeps = mutableListOf<Duration>()
+		val evaluator = CheckEvaluator(
+			providerRegistry = DeviceProviderRegistry(listOf(provider)),
+			properties = CheckProperties(
+				missingPropertyRetryCount = 2,
+				missingPropertyRetryDelaySeconds = 2,
+				missingPropertyRetryBackoffMultiplier = 3,
+				activeCheckWaitTimeout = Duration.ofMillis(1),
+				activeCheckRetryCount = 1,
+				activeCheckPollInterval = Duration.ofMillis(1),
+				staleMainsSeconds = 7_200,
+				staleBatterySeconds = 86_400,
+				staleCriticalSeconds = 3_600,
+			),
+			clock = clock,
+			sleeper = CheckRetrySleeper(sleeps::add),
+		)
+
+		evaluator.evaluate(
+			EffectiveRulesView(
+				device = device,
+				rules = listOf(rule(propertyPath = "operation_mode_right", expectedJson = """"decoupled"""")),
+			),
+		)
+
+		assertTrue(sleeps.containsAll(listOf(Duration.ofSeconds(2), Duration.ofSeconds(6))))
 	}
 
 	@Test
@@ -277,6 +343,7 @@ class CheckEvaluatorTest {
 	private fun device(
 		providerType: ProviderType = ProviderType.ZIGBEE2MQTT,
 		providerDeviceId: String = "0xabc",
+		displayName: String = "Bedroom Switch",
 		powerSource: PowerSource = PowerSource.MAINS,
 		criticality: Criticality = Criticality.NORMAL,
 	): Device =
@@ -285,8 +352,8 @@ class CheckEvaluatorTest {
 			providerType = providerType,
 			providerDeviceId = providerDeviceId,
 			ieeeAddress = providerDeviceId.takeIf { providerType == ProviderType.ZIGBEE2MQTT },
-			friendlyName = "Bedroom Switch",
-			displayName = "Bedroom Switch",
+			friendlyName = displayName,
+			displayName = displayName,
 			modelKey = "TS0012",
 			powerSource = powerSource,
 			criticality = criticality,

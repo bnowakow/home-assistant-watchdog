@@ -30,6 +30,7 @@ import pl.bnowakowski.watchdog.fixes.AutoFixService
 import pl.bnowakowski.watchdog.history.ParameterHistoryWriter
 import pl.bnowakowski.watchdog.notifications.NotificationService
 import pl.bnowakowski.watchdog.rules.EffectiveRuleResolver
+import pl.bnowakowski.watchdog.rules.EffectiveRulesView
 import tools.jackson.databind.ObjectMapper
 
 @Service
@@ -113,17 +114,26 @@ class CheckRunService(
 	): CheckRunReport {
 		val devices = queries.loadEnabledDevices()
 		progressTracker.start(checkRunId, triggerType, devices.size, startedAt)
-		val deviceResults = devices.mapNotNull { device ->
+		val activeViews = mutableListOf<EffectiveRulesView>()
+		val skippedResults = mutableMapOf<Long, EvaluatedDeviceCheck>()
+		devices.forEach { device ->
 			throwIfTimedOut(timedOut)
 			progressTracker.evaluating(device.displayName)
-			val result = if (device.skipChecks) {
-				skippedDeviceResult(device)
+			if (device.skipChecks) {
+				skippedResults[requireNotNull(device.id)] = skippedDeviceResult(device)
 			} else {
-				effectiveRuleResolver.resolveForDevice(device.id ?: return@mapNotNull null)
-					?.let(evaluator::evaluate)
+				effectiveRuleResolver.resolveForDevice(requireNotNull(device.id))
+					?.let(activeViews::add)
 			}
 			progressTracker.evaluationCompleted(device.displayName)
-			result
+		}
+		val evaluatedResults = if (activeViews.isEmpty()) {
+			emptyMap()
+		} else {
+			evaluator.evaluateAll(activeViews).associateBy { requireNotNull(it.device.id) }
+		}
+		val deviceResults = devices.mapNotNull { device ->
+			requireNotNull(device.id).let { skippedResults[it] ?: evaluatedResults[it] }
 		}
 		deviceResults.forEach {
 			throwIfTimedOut(timedOut)

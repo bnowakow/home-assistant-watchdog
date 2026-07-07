@@ -96,7 +96,7 @@ class CheckRunServiceTest {
 		whenever(queries.createRun(CheckRunTriggerType.MANUAL, clock.instant())).thenReturn(42)
 		whenever(queries.loadEnabledDevices()).thenReturn(listOf(device))
 		whenever(resolver.resolveForDevice(1)).thenReturn(view)
-		whenever(evaluator.evaluate(view)).thenReturn(evaluated)
+		whenever(evaluator.evaluateAll(listOf(view))).thenReturn(listOf(evaluated))
 		whenever(queries.insertDeviceResult(eq(42), eq(1), eq(DeviceCheckStatus.HEALTHY), any(), eq(clock.instant())))
 			.thenReturn(100)
 
@@ -113,6 +113,7 @@ class CheckRunServiceTest {
 			message = null,
 		)
 		verify(queries).completeRun(eq(42), eq(CheckRunStatus.COMPLETED), eq(clock.instant()), any())
+		verify(evaluator).evaluateAll(listOf(view))
 		verify(parameterHistoryWriter).recordCheck(42, evaluated)
 		verify(parameterHistoryWriter).cleanupExpiredHistory()
 		verify(notificationService).notifyRuleResult(any())
@@ -132,7 +133,7 @@ class CheckRunServiceTest {
 		assertEquals(DeviceCheckStatus.SKIPPED, report.deviceResults.single().status)
 		assertEquals("Device checks are skipped", report.deviceResults.single().message)
 		verify(resolver, never()).resolveForDevice(1)
-		verify(evaluator, never()).evaluate(any())
+		verify(evaluator, never()).evaluateAll(any())
 		verify(queries).insertDeviceResult(eq(42), eq(1), eq(DeviceCheckStatus.SKIPPED), any(), eq(clock.instant()))
 		verify(queries, never()).insertRuleResult(any(), any(), any(), any(), any(), any())
 		verify(parameterHistoryWriter).recordCheck(42, report.deviceResults.single())
@@ -235,9 +236,7 @@ class CheckRunServiceTest {
 		whenever(queries.createRun(CheckRunTriggerType.MANUAL, clock.instant())).thenReturn(42)
 		whenever(queries.loadEnabledDevices()).thenReturn(listOf(device))
 		whenever(resolver.resolveForDevice(1)).thenReturn(view)
-		whenever(evaluator.evaluate(view)).thenAnswer {
-			evaluated
-		}
+		whenever(evaluator.evaluateAll(listOf(view))).thenReturn(listOf(evaluated))
 		whenever(queries.insertDeviceResult(eq(42), eq(1), eq(DeviceCheckStatus.HEALTHY), any(), eq(clock.instant())))
 			.thenAnswer {
 				evaluationCompleted.countDown()

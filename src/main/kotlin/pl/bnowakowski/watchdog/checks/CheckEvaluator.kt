@@ -34,54 +34,66 @@ class CheckEvaluator(
 	private val sleeper: CheckRetrySleeper = ThreadCheckRetrySleeper,
 ) {
 	fun evaluate(view: EffectiveRulesView): EvaluatedDeviceCheck {
-		val device = view.device
-		val checkedAt = clock.instant()
-		val provider = provider(device)
-			?: return EvaluatedDeviceCheck(
-				device = device,
-				status = DeviceCheckStatus.UNKNOWN,
-				snapshot = null,
-				checkedAt = checkedAt,
-				ruleResults = view.rules.map {
-					EvaluatedRuleCheck(
-						effectiveRule = it,
-						status = RuleCheckStatus.ERROR,
-						message = "No provider registered for ${device.providerType}",
-					)
-				},
-				message = "No provider registered for ${device.providerType}",
-			)
+		return evaluateAll(listOf(view)).single()
+	}
 
-		val activeCheckResult = triggerAndReadSnapshot(provider, device)
-		if (activeCheckResult != null && !activeCheckResult.refreshed) {
-			return EvaluatedDeviceCheck(
+	fun evaluateAll(views: List<EffectiveRulesView>): List<EvaluatedDeviceCheck> {
+		val providerBindings = views.associateWith { view -> provider(view.device) }
+		val activeResults = mutableMapOf<EffectiveRulesView, ActiveCheckReadResult>()
+		providerBindings.entries
+			.groupBy({ it.value }, { it.key })
+			.forEach { (provider, providerViews) ->
+				if (provider != null && provider.confirmsActiveCheckUpdates()) {
+					activeResults.putAll(triggerAndReadSnapshots(provider, providerViews))
+				}
+			}
+		val snapshots = mutableMapOf<EffectiveRulesView, DeviceSnapshot>()
+		providerBindings.entries
+			.groupBy({ it.value }, { it.key })
+			.forEach { (provider, providerViews) ->
+				if (provider != null) {
+					val initialSnapshots = providerViews.associateWith { view ->
+						activeResults[view]?.snapshot ?: provider.readSnapshot(view.device)
+					}
+					snapshots.putAll(readSnapshotsWithMissingPropertyRetries(provider, initialSnapshots))
+				}
+			}
+
+		return views.map { view ->
+			val device = view.device
+			val checkedAt = clock.instant()
+			val provider = providerBindings[view]
+				?: return@map missingProviderResult(view, checkedAt)
+			val activeCheckResult = activeResults[view]
+			if (activeCheckResult != null && !activeCheckResult.refreshed) {
+				return@map EvaluatedDeviceCheck(
+					device = device,
+					status = DeviceCheckStatus.NOT_RECEIVED,
+					snapshot = activeCheckResult.snapshot,
+					checkedAt = checkedAt,
+					ruleResults = view.rules.map {
+						EvaluatedRuleCheck(
+							effectiveRule = it,
+							status = RuleCheckStatus.ERROR,
+							message = activeCheckResult.message,
+						)
+					},
+					message = activeCheckResult.message,
+				)
+			}
+
+			val adjustedSnapshot = requireNotNull(snapshots[view]).adjustHomeAssistantUnavailable(device)
+			val ruleResults = view.rules.map { evaluateRule(it, adjustedSnapshot) }
+			val deviceStatus = deviceStatus(adjustedSnapshot, ruleResults)
+
+			EvaluatedDeviceCheck(
 				device = device,
-				status = DeviceCheckStatus.NOT_RECEIVED,
-				snapshot = activeCheckResult.snapshot,
+				status = deviceStatus,
+				snapshot = adjustedSnapshot,
 				checkedAt = checkedAt,
-				ruleResults = view.rules.map {
-					EvaluatedRuleCheck(
-						effectiveRule = it,
-						status = RuleCheckStatus.ERROR,
-						message = activeCheckResult.message,
-					)
-				},
-				message = activeCheckResult.message,
+				ruleResults = ruleResults,
 			)
 		}
-
-		val snapshot = activeCheckResult?.snapshot ?: readSnapshotWithMissingPropertyRetries(provider, device, view.activeRules)
-		val adjustedSnapshot = snapshot.adjustHomeAssistantUnavailable(device)
-		val ruleResults = view.rules.map { evaluateRule(it, adjustedSnapshot) }
-		val deviceStatus = deviceStatus(adjustedSnapshot, ruleResults)
-
-		return EvaluatedDeviceCheck(
-			device = device,
-			status = deviceStatus,
-			snapshot = adjustedSnapshot,
-			checkedAt = checkedAt,
-			ruleResults = ruleResults,
-		)
 	}
 
 	private fun provider(device: Device): DeviceProvider? =
@@ -91,71 +103,103 @@ class CheckEvaluator(
 			null
 		}
 
-	private fun readSnapshotWithMissingPropertyRetries(
+	private fun readSnapshotsWithMissingPropertyRetries(
 		provider: DeviceProvider,
-		device: Device,
-		activeRules: List<EffectiveRule>,
-	): DeviceSnapshot {
-		runCatching { provider.triggerActiveCheck(device) }
-		var snapshot = provider.readSnapshot(device)
+		initialSnapshots: Map<EffectiveRulesView, DeviceSnapshot>,
+	): Map<EffectiveRulesView, DeviceSnapshot> {
+		var snapshots = initialSnapshots.toMutableMap()
 		repeat(properties.missingPropertyRetryCount) {
-			val missingProperties = missingCheckedProperties(snapshot, activeRules)
-			if (missingProperties.isEmpty()) {
-				return snapshot
+			val refreshRequests = snapshots.mapNotNull { (view, snapshot) ->
+				val missingProperties = missingCheckedProperties(snapshot, view.activeRules)
+				if (missingProperties.isEmpty()) {
+					null
+				} else {
+					view.device to missingProperties
+				}
+			}.toMap()
+			if (refreshRequests.isEmpty()) {
+				return snapshots
 			}
-			runCatching { provider.refreshProperties(device, missingProperties) }
-			sleeper.sleep(Duration.ofSeconds(properties.missingPropertyRetryDelaySeconds))
-			snapshot = provider.readSnapshot(device)
+			runCatching { provider.refreshProperties(refreshRequests) }
+			sleeper.sleep(missingPropertyRetryDelay(it))
+			refreshRequests.keys.forEach { device ->
+				val view = snapshots.keys.first { it.device == device }
+				snapshots[view] = provider.readSnapshot(device)
+			}
 		}
-		return snapshot
+		return snapshots
 	}
 
-	private fun triggerAndReadSnapshot(
+	private fun triggerAndReadSnapshots(
 		provider: DeviceProvider,
-		device: Device,
-	): ActiveCheckReadResult? {
-		if (!provider.confirmsActiveCheckUpdates()) {
-			return null
-		}
-		val baselineSnapshot = provider.readSnapshot(device)
-		val baselineLastSeenAt = baselineSnapshot.lastSeenAt
+		views: List<EffectiveRulesView>,
+	): Map<EffectiveRulesView, ActiveCheckReadResult> {
+		val baselineSnapshots = views.associateWith { provider.readSnapshot(it.device) }
+		val pendingViews = views.toMutableSet()
+		val results = mutableMapOf<EffectiveRulesView, ActiveCheckReadResult>()
 		val attempts = buildActiveCheckAttempts()
 		attempts.forEach { timeout ->
-			runCatching { provider.triggerActiveCheck(device) }
-			val refreshedSnapshot = awaitSnapshotUpdate(provider, device, baselineLastSeenAt, timeout)
-			if (refreshedSnapshot != null) {
-				return ActiveCheckReadResult(
+			if (pendingViews.isEmpty()) {
+				return@forEach
+			}
+			runCatching { provider.triggerActiveChecks(pendingViews.map { it.device }) }
+			val refreshedSnapshots = awaitSnapshotUpdates(
+				provider = provider,
+				baselines = pendingViews.associateWith { baselineSnapshots.getValue(it).lastSeenAt },
+				timeout = timeout,
+			)
+			refreshedSnapshots.forEach { (view, snapshot) ->
+				results[view] = ActiveCheckReadResult(
 					refreshed = true,
-					snapshot = refreshedSnapshot,
+					snapshot = snapshot,
 					message = null,
 				)
 			}
+			pendingViews.removeAll(refreshedSnapshots.keys)
 		}
-		return ActiveCheckReadResult(
-			refreshed = false,
-			snapshot = baselineSnapshot,
-			message = activeCheckNotReceivedMessage(attempts),
-		)
+		pendingViews.forEach { view ->
+			results[view] = ActiveCheckReadResult(
+				refreshed = false,
+				snapshot = baselineSnapshots.getValue(view),
+				message = activeCheckNotReceivedMessage(attempts),
+			)
+		}
+		return results
 	}
 
-	private fun awaitSnapshotUpdate(
+	private fun awaitSnapshotUpdates(
 		provider: DeviceProvider,
-		device: Device,
-		baselineLastSeenAt: Instant?,
+		baselines: Map<EffectiveRulesView, Instant?>,
 		timeout: Duration,
-	): DeviceSnapshot? {
+	): Map<EffectiveRulesView, DeviceSnapshot> {
 		val deadline = clock.instant().plus(timeout)
+		val pendingViews = baselines.keys.toMutableSet()
+		val refreshedSnapshots = mutableMapOf<EffectiveRulesView, DeviceSnapshot>()
 		while (true) {
-			val snapshot = provider.readSnapshot(device)
-			if (isUpdated(snapshot.lastSeenAt, baselineLastSeenAt)) {
-				return snapshot
+			pendingViews.forEach { view ->
+				val snapshot = provider.readSnapshot(view.device)
+				if (isUpdated(snapshot.lastSeenAt, baselines.getValue(view))) {
+					refreshedSnapshots[view] = snapshot
+				}
+			}
+			pendingViews.removeAll(refreshedSnapshots.keys)
+			if (pendingViews.isEmpty()) {
+				return refreshedSnapshots
 			}
 			if (!clock.instant().isBefore(deadline)) {
-				return null
+				return refreshedSnapshots
 			}
 			sleeper.sleep(properties.activeCheckPollInterval)
 		}
 	}
+
+	private fun missingPropertyRetryDelay(attempt: Int): Duration =
+		Duration.ofSeconds(
+			multiplyExact(
+				properties.missingPropertyRetryDelaySeconds,
+				power(properties.missingPropertyRetryBackoffMultiplier, attempt),
+			),
+		)
 
 	private fun isUpdated(current: Instant?, baseline: Instant?): Boolean =
 		when {
@@ -185,6 +229,27 @@ class CheckEvaluator(
 	private fun activeCheckNotReceivedMessage(attempts: List<Duration>): String =
 		"Active check did not receive a fresh MQTT update after ${attempts.size} attempts " +
 			"(${attempts.joinToString { formatDuration(it) }})."
+
+	private fun missingProviderResult(
+		view: EffectiveRulesView,
+		checkedAt: Instant,
+	): EvaluatedDeviceCheck {
+		val device = view.device
+		return EvaluatedDeviceCheck(
+			device = device,
+			status = DeviceCheckStatus.UNKNOWN,
+			snapshot = null,
+			checkedAt = checkedAt,
+			ruleResults = view.rules.map {
+				EvaluatedRuleCheck(
+					effectiveRule = it,
+					status = RuleCheckStatus.ERROR,
+					message = "No provider registered for ${device.providerType}",
+				)
+			},
+			message = "No provider registered for ${device.providerType}",
+		)
+	}
 
 	private fun missingCheckedProperties(
 		snapshot: DeviceSnapshot,

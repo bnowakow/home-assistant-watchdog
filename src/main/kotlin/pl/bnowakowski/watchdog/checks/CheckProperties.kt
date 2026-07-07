@@ -23,6 +23,8 @@ data class CheckProperties(
 	val missingPropertyRetryCount: Int = 3,
 	@field:Min(0)
 	val missingPropertyRetryDelaySeconds: Long = 10,
+	@field:Min(1)
+	val missingPropertyRetryBackoffMultiplier: Long = 2,
 	@field:DurationMin(millis = 1)
 	val activeCheckWaitTimeout: Duration = Duration.ofSeconds(2),
 	@field:Min(0)

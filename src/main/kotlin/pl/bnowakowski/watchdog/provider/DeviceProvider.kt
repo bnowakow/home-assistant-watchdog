@@ -16,9 +16,19 @@ interface DeviceProvider {
 
 	fun triggerActiveCheck(device: Device) = Unit
 
+	fun triggerActiveChecks(devices: List<Device>) {
+		devices.forEach(::triggerActiveCheck)
+	}
+
 	fun readSnapshot(device: Device): DeviceSnapshot
 
 	fun refreshProperties(device: Device, propertyPaths: Set<String>) = Unit
+
+	fun refreshProperties(requests: Map<Device, Set<String>>) {
+		requests.forEach { (device, propertyPaths) ->
+			refreshProperties(device, propertyPaths)
+		}
+	}
 
 	fun applyDesiredState(
 		device: Device,
