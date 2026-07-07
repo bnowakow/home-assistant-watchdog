@@ -28,6 +28,7 @@ class Zigbee2MqttDeviceProvider(
 	private val clock: Clock = Clock.systemUTC(),
 ) : DeviceProvider {
 	override val providerType: ProviderType = ProviderType.ZIGBEE2MQTT
+	override fun confirmsActiveCheckUpdates(): Boolean = true
 
 	override fun discoverDevices(): List<DiscoveredDevice> =
 		stateCache.discoveredDevices()

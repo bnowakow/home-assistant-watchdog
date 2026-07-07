@@ -6,6 +6,7 @@ package pl.bnowakowski.watchdog.checks
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.lang.Math.multiplyExact
 import org.springframework.stereotype.Service
 import pl.bnowakowski.watchdog.domain.ComparisonOperator
 import pl.bnowakowski.watchdog.domain.Criticality
@@ -51,7 +52,25 @@ class CheckEvaluator(
 				message = "No provider registered for ${device.providerType}",
 			)
 
-		val snapshot = readSnapshotWithMissingPropertyRetries(provider, device, view.activeRules)
+		val activeCheckResult = triggerAndReadSnapshot(provider, device)
+		if (activeCheckResult != null && !activeCheckResult.refreshed) {
+			return EvaluatedDeviceCheck(
+				device = device,
+				status = DeviceCheckStatus.NOT_RECEIVED,
+				snapshot = activeCheckResult.snapshot,
+				checkedAt = checkedAt,
+				ruleResults = view.rules.map {
+					EvaluatedRuleCheck(
+						effectiveRule = it,
+						status = RuleCheckStatus.ERROR,
+						message = activeCheckResult.message,
+					)
+				},
+				message = activeCheckResult.message,
+			)
+		}
+
+		val snapshot = activeCheckResult?.snapshot ?: readSnapshotWithMissingPropertyRetries(provider, device, view.activeRules)
 		val adjustedSnapshot = snapshot.adjustHomeAssistantUnavailable(device)
 		val ruleResults = view.rules.map { evaluateRule(it, adjustedSnapshot) }
 		val deviceStatus = deviceStatus(adjustedSnapshot, ruleResults)
@@ -90,6 +109,82 @@ class CheckEvaluator(
 		}
 		return snapshot
 	}
+
+	private fun triggerAndReadSnapshot(
+		provider: DeviceProvider,
+		device: Device,
+	): ActiveCheckReadResult? {
+		if (!provider.confirmsActiveCheckUpdates()) {
+			return null
+		}
+		val baselineSnapshot = provider.readSnapshot(device)
+		val baselineLastSeenAt = baselineSnapshot.lastSeenAt
+		val attempts = buildActiveCheckAttempts()
+		attempts.forEach { timeout ->
+			runCatching { provider.triggerActiveCheck(device) }
+			val refreshedSnapshot = awaitSnapshotUpdate(provider, device, baselineLastSeenAt, timeout)
+			if (refreshedSnapshot != null) {
+				return ActiveCheckReadResult(
+					refreshed = true,
+					snapshot = refreshedSnapshot,
+					message = null,
+				)
+			}
+		}
+		return ActiveCheckReadResult(
+			refreshed = false,
+			snapshot = baselineSnapshot,
+			message = activeCheckNotReceivedMessage(attempts),
+		)
+	}
+
+	private fun awaitSnapshotUpdate(
+		provider: DeviceProvider,
+		device: Device,
+		baselineLastSeenAt: Instant?,
+		timeout: Duration,
+	): DeviceSnapshot? {
+		val deadline = clock.instant().plus(timeout)
+		while (true) {
+			val snapshot = provider.readSnapshot(device)
+			if (isUpdated(snapshot.lastSeenAt, baselineLastSeenAt)) {
+				return snapshot
+			}
+			if (!clock.instant().isBefore(deadline)) {
+				return null
+			}
+			sleeper.sleep(properties.activeCheckPollInterval)
+		}
+	}
+
+	private fun isUpdated(current: Instant?, baseline: Instant?): Boolean =
+		when {
+			current == null -> false
+			baseline == null -> true
+			else -> current.isAfter(baseline)
+		}
+
+	private fun buildActiveCheckAttempts(): List<Duration> =
+		(0..properties.activeCheckRetryCount).map { attempt ->
+			Duration.ofMillis(
+				multiplyExact(
+					properties.activeCheckWaitTimeout.toMillis(),
+					power(properties.activeCheckBackoffMultiplier, attempt),
+				),
+			)
+		}
+
+	private fun power(base: Long, exponent: Int): Long {
+		var result = 1L
+		repeat(exponent) {
+			result = multiplyExact(result, base)
+		}
+		return result
+	}
+
+	private fun activeCheckNotReceivedMessage(attempts: List<Duration>): String =
+		"Active check did not receive a fresh MQTT update after ${attempts.size} attempts " +
+			"(${attempts.joinToString { formatDuration(it) }})."
 
 	private fun missingCheckedProperties(
 		snapshot: DeviceSnapshot,
@@ -312,6 +407,21 @@ class CheckEvaluator(
 		val state = payload["state"]?.asText()
 		return if (state == "unavailable") copy(available = false) else this
 	}
+
+	private fun formatDuration(duration: Duration): String {
+		val millis = duration.toMillis()
+		return if (millis < 1_000) {
+			"$millis ms"
+		} else {
+			"${duration.seconds} s"
+		}
+	}
+
+	private data class ActiveCheckReadResult(
+		val refreshed: Boolean,
+		val snapshot: DeviceSnapshot,
+		val message: String?,
+	)
 }
 
 fun interface CheckRetrySleeper {

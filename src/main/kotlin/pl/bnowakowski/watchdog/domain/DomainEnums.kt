@@ -67,6 +67,7 @@ enum class DeviceCheckStatus {
 	HEALTHY,
 	DEGRADED,
 	OFFLINE,
+	NOT_RECEIVED,
 	UNKNOWN,
 	SKIPPED,
 }

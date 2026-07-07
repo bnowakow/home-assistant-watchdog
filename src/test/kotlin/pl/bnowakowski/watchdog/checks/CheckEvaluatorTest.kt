@@ -7,12 +7,14 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import pl.bnowakowski.watchdog.domain.ComparisonOperator
@@ -38,7 +40,7 @@ import tools.jackson.databind.node.JsonNodeFactory
 
 class CheckEvaluatorTest {
 	private val objectMapper = ObjectMapper()
-	private val clock = Clock.fixed(Instant.parse("2026-06-30T18:00:00Z"), ZoneOffset.UTC)
+	private val clock = MutableClock(Instant.parse("2026-06-30T18:00:00Z"), ZoneOffset.UTC)
 	private val provider = mock<DeviceProvider>()
 
 	@Test
@@ -105,7 +107,13 @@ class CheckEvaluatorTest {
 	fun `triggers active check before reading cached snapshot`() {
 		val device = device()
 		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.confirmsActiveCheckUpdates()).thenReturn(true)
 		whenever(provider.readSnapshot(device)).thenReturn(
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
 			snapshot(device, mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled""""))),
 		)
 
@@ -119,6 +127,52 @@ class CheckEvaluatorTest {
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
 		verify(provider).triggerActiveCheck(device)
 		verify(provider, never()).refreshProperties(device, setOf("operation_mode_right"))
+	}
+
+	@Test
+	fun `marks device as not received when active check never refreshes mqtt state`() {
+		val device = device()
+		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.confirmsActiveCheckUpdates()).thenReturn(true)
+		whenever(provider.readSnapshot(device)).thenReturn(
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(5),
+			),
+		)
+
+		val result = evaluator().evaluate(
+			EffectiveRulesView(
+				device = device,
+				rules = listOf(rule(propertyPath = "operation_mode_right", expectedJson = """"decoupled"""")),
+			),
+		)
+
+		assertEquals(DeviceCheckStatus.NOT_RECEIVED, result.status)
+		assertTrue(result.message!!.contains("did not receive a fresh MQTT update"))
+		assertEquals(RuleCheckStatus.ERROR, result.ruleResults.single().status)
+		verify(provider, times(2)).triggerActiveCheck(device)
 	}
 
 	@Test
@@ -241,13 +295,14 @@ class CheckEvaluatorTest {
 	private fun snapshot(
 		device: Device,
 		properties: Map<String, tools.jackson.databind.JsonNode>,
+		lastSeenAt: Instant = clock.instant(),
 	): DeviceSnapshot =
 		DeviceSnapshot(
 			providerType = device.providerType,
 			providerDeviceId = device.providerDeviceId,
 			observedAt = clock.instant(),
 			available = true,
-			lastSeenAt = clock.instant(),
+			lastSeenAt = lastSeenAt,
 			payload = objectMapper.createObjectNode().also { payload ->
 				properties.forEach { (key, value) -> payload.set(key, value) }
 			},
@@ -286,11 +341,29 @@ class CheckEvaluatorTest {
 			properties = CheckProperties(
 				missingPropertyRetryCount = 1,
 				missingPropertyRetryDelaySeconds = 0,
+				activeCheckWaitTimeout = Duration.ofMillis(1),
+				activeCheckRetryCount = 1,
+				activeCheckPollInterval = Duration.ofMillis(1),
 				staleMainsSeconds = 7_200,
 				staleBatterySeconds = 86_400,
 				staleCriticalSeconds = 3_600,
 			),
 			clock = clock,
-			sleeper = CheckRetrySleeper { },
+			sleeper = CheckRetrySleeper(clock::advance),
 		)
+
+	private class MutableClock(
+		private var current: Instant,
+		private val zone: ZoneId,
+	) : Clock() {
+		override fun getZone(): ZoneId = zone
+
+		override fun withZone(zone: ZoneId): Clock = MutableClock(current, zone)
+
+		override fun instant(): Instant = current
+
+		fun advance(duration: Duration) {
+			current = current.plus(duration)
+		}
+	}
 }

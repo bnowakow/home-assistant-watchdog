@@ -52,6 +52,24 @@ class CheckPropertiesTest {
 			}
 	}
 
+	@Test
+	fun `binds explicit active check wait settings`() {
+		contextRunner
+			.withPropertyValues(
+				"watchdog.check.active-check-wait-timeout=3s",
+				"watchdog.check.active-check-retry-count=4",
+				"watchdog.check.active-check-backoff-multiplier=3",
+				"watchdog.check.active-check-poll-interval=250ms",
+			)
+			.run { context ->
+				val properties = context.getBean(CheckProperties::class.java)
+				assertEquals(Duration.ofSeconds(3), properties.activeCheckWaitTimeout)
+				assertEquals(4, properties.activeCheckRetryCount)
+				assertEquals(3, properties.activeCheckBackoffMultiplier)
+				assertEquals(Duration.ofMillis(250), properties.activeCheckPollInterval)
+			}
+	}
+
 	@Configuration
 	@EnableConfigurationProperties(CheckProperties::class)
 	private class TestConfiguration

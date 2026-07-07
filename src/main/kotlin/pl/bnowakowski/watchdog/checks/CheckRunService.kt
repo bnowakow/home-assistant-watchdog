@@ -179,6 +179,7 @@ class CheckRunService(
 			put("healthy", results.count { it.status == DeviceCheckStatus.HEALTHY })
 			put("degraded", results.count { it.status == DeviceCheckStatus.DEGRADED })
 			put("offline", results.count { it.status == DeviceCheckStatus.OFFLINE })
+			put("not_received", results.count { it.status == DeviceCheckStatus.NOT_RECEIVED })
 			put("unknown", results.count { it.status == DeviceCheckStatus.UNKNOWN })
 			put("skipped", results.count { it.status == DeviceCheckStatus.SKIPPED })
 			put("rules_match", results.flatMap { it.ruleResults }.count { it.status == RuleCheckStatus.MATCH })

@@ -12,6 +12,8 @@ interface DeviceProvider {
 
 	fun discoverDevices(): List<DiscoveredDevice>
 
+	fun confirmsActiveCheckUpdates(): Boolean = false
+
 	fun triggerActiveCheck(device: Device) = Unit
 
 	fun readSnapshot(device: Device): DeviceSnapshot

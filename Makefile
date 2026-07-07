@@ -1,4 +1,4 @@
-.PHONY: help docker-up docker-dev-up docker-springboot-up docker-app-up docker-down docker-data-permissions docker-pg-backup docker-pg-restore docker-pg-history-stats install-pg-backup-cron ensure-pg-backup-cron docker-pg-shell docker-logs docker-springboot-logs docker-app-logs docker-upgrade docker-upgrade-no-cache sync-env-files app-health build run run-local run-prod test clean bump-patch bump-minor codex-commit install-codex-skills codex-skill-prompts
+.PHONY: help docker-up docker-dev-up docker-springboot-up docker-app-up docker-stop docker-down docker-data-permissions docker-pg-backup docker-pg-restore docker-pg-history-stats install-pg-backup-cron ensure-pg-backup-cron docker-pg-shell docker-logs docker-springboot-logs docker-app-logs docker-upgrade docker-upgrade-no-cache sync-env-files app-health build run run-local run-prod test clean bump-patch bump-minor codex-commit install-codex-skills codex-skill-prompts
 
 -include .env
 
@@ -28,6 +28,7 @@ help:
 	@printf "  \033[1;94m%s\033[0m\n" "Docker"
 	@printf "    %-28s %s\n" "docker-up" "Start local infrastructure from compose.yaml"
 	@printf "    %-28s %s\n" "docker-dev-up" "Build/start PostgreSQL and the Spring Boot container"
+	@printf "    %-28s %s\n" "docker-stop" "Stop local infrastructure containers without removing them"
 	@printf "    %-28s %s\n" "docker-down" "Stop and remove local infrastructure containers"
 	@printf "    %-28s %s\n" "docker-logs" "Show compose logs in follow mode"
 	@printf "    %-28s %s\n" "docker-springboot-logs" "Show application logs in follow mode"
@@ -88,6 +89,9 @@ docker-app-up: docker-springboot-up
 
 docker-down:
 	docker compose -f compose.yaml down
+
+docker-stop:
+	docker compose -f compose.yaml stop
 
 docker-logs:
 	docker compose -f compose.yaml logs -f
