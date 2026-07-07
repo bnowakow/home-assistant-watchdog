@@ -32,6 +32,13 @@ class Zigbee2MqttDeviceProvider(
 	override fun discoverDevices(): List<DiscoveredDevice> =
 		stateCache.discoveredDevices()
 
+	override fun triggerActiveCheck(device: Device) {
+		val mqtt = mqttGateway ?: return
+		val discoveredDevice = stateCache.discoveredDeviceByIeeeAddress(device.providerDeviceId) ?: return
+		val topic = "${properties.normalizedBaseTopic()}/${discoveredDevice.friendlyName}/get"
+		mqtt.publish(topic, "{}".toByteArray(StandardCharsets.UTF_8))
+	}
+
 	override fun readSnapshot(device: Device): DeviceSnapshot {
 		val state = stateCache.deviceStateByIeeeAddress(device.providerDeviceId)
 		val bridgeHealth = stateCache.bridgeHealth()

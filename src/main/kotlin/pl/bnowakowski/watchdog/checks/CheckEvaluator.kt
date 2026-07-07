@@ -77,6 +77,7 @@ class CheckEvaluator(
 		device: Device,
 		activeRules: List<EffectiveRule>,
 	): DeviceSnapshot {
+		runCatching { provider.triggerActiveCheck(device) }
 		var snapshot = provider.readSnapshot(device)
 		repeat(properties.missingPropertyRetryCount) {
 			val missingProperties = missingCheckedProperties(snapshot, activeRules)

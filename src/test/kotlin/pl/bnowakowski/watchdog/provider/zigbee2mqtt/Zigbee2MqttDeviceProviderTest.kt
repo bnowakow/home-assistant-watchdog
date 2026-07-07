@@ -47,6 +47,19 @@ class Zigbee2MqttDeviceProviderTest {
 	}
 
 	@Test
+	fun `publishes active device check to friendly name get topic`() {
+		cache.updateBridgeDevices(
+			"""[{"ieee_address":"0xabc","friendly_name":"Bedroom Switch","definition":{"model":"TS0012"}}]"""
+				.toByteArray(),
+		)
+
+		provider.triggerActiveCheck(device())
+
+		assertEquals("zigbee2mqtt-2/Bedroom Switch/get", mqttGateway.published.single().topic)
+		assertEquals("{}", mqttGateway.published.single().payload.decodeToString())
+	}
+
+	@Test
 	fun `publishes desired state to friendly name set topic`() {
 		cache.updateBridgeDevices(
 			"""[{"ieee_address":"0xabc","friendly_name":"Bedroom Switch","definition":{"model":"TS0012"}}]"""

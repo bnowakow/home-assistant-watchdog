@@ -12,5 +12,8 @@ class ProviderSnapshotReader(
 ) {
 	fun readSnapshot(device: Device): DeviceSnapshot =
 		providerRegistry.providerFor(device.providerType)
-			.readSnapshot(device)
+			.let { provider ->
+				runCatching { provider.triggerActiveCheck(device) }
+				provider.readSnapshot(device)
+			}
 }

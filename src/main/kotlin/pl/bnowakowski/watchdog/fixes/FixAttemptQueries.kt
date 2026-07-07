@@ -3,8 +3,12 @@
 
 package pl.bnowakowski.watchdog.fixes
 
+import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
+import org.postgresql.util.PGobject
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.support.GeneratedKeyHolder
 import org.springframework.stereotype.Repository
 import pl.bnowakowski.watchdog.domain.FixAttemptStatus
@@ -38,22 +42,19 @@ class FixAttemptQueries(
 			VALUES (
 				:ruleCheckResultId,
 				:status,
-				CAST(:requestedValue AS jsonb),
-				CAST(:providerResponse AS jsonb),
+				:requestedValue,
+				:providerResponse,
 				:requestedAt,
 				:confirmedAt
 			)
 			""".trimIndent(),
-			org.springframework.jdbc.core.namedparam.MapSqlParameterSource(
-				mapOf(
-					"ruleCheckResultId" to ruleCheckResultId,
-					"status" to status.name,
-					"requestedValue" to requestedValue?.let(objectMapper::writeValueAsString),
-					"providerResponse" to providerResponse?.let(objectMapper::writeValueAsString),
-					"requestedAt" to requestedAt,
-					"confirmedAt" to confirmedAt,
-				),
-			),
+			MapSqlParameterSource()
+				.addValue("ruleCheckResultId", ruleCheckResultId)
+				.addValue("status", status.name)
+				.addValue("requestedValue", requestedValue?.toJsonb(), Types.OTHER)
+				.addValue("providerResponse", providerResponse?.toJsonb(), Types.OTHER)
+				.addValue("requestedAt", requestedAt.toSqlTimestamp())
+				.addValue("confirmedAt", confirmedAt?.toSqlTimestamp()),
 			keyHolder,
 			arrayOf("id"),
 		)
@@ -81,4 +82,13 @@ class FixAttemptQueries(
 			),
 		) { rs, _ -> rs.getTimestamp("requested_at").toInstant() }
 			.firstOrNull()
+
+	private fun JsonNode.toJsonb(): PGobject =
+		PGobject().also {
+			it.type = "jsonb"
+			it.value = objectMapper.writeValueAsString(this)
+		}
+
+	private fun Instant.toSqlTimestamp(): Timestamp =
+		Timestamp.from(this)
 }

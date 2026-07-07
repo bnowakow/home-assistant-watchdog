@@ -12,6 +12,8 @@ interface DeviceProvider {
 
 	fun discoverDevices(): List<DiscoveredDevice>
 
+	fun triggerActiveCheck(device: Device) = Unit
+
 	fun readSnapshot(device: Device): DeviceSnapshot
 
 	fun refreshProperties(device: Device, propertyPaths: Set<String>) = Unit

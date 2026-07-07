@@ -35,6 +35,7 @@ class ProviderSnapshotReaderTest {
 		val reader = ProviderSnapshotReader(DeviceProviderRegistry(listOf(provider)))
 
 		assertEquals(snapshot, reader.readSnapshot(device))
+		verify(provider).triggerActiveCheck(device)
 		verify(provider).readSnapshot(device)
 	}
 }

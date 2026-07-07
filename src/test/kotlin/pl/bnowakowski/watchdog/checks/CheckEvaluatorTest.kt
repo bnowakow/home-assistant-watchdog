@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import pl.bnowakowski.watchdog.domain.ComparisonOperator
@@ -57,6 +58,7 @@ class CheckEvaluatorTest {
 
 		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
 		assertEquals(RuleCheckStatus.MATCH, result.ruleResults.single().status)
+		verify(provider).triggerActiveCheck(device)
 	}
 
 	@Test
@@ -97,6 +99,26 @@ class CheckEvaluatorTest {
 
 		assertEquals(DeviceCheckStatus.DEGRADED, result.status)
 		assertEquals(RuleCheckStatus.ERROR, result.ruleResults.single().status)
+	}
+
+	@Test
+	fun `triggers active check before reading cached snapshot`() {
+		val device = device()
+		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.readSnapshot(device)).thenReturn(
+			snapshot(device, mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled""""))),
+		)
+
+		val result = evaluator().evaluate(
+			EffectiveRulesView(
+				device = device,
+				rules = listOf(rule(propertyPath = "operation_mode_right", expectedJson = """"decoupled"""")),
+			),
+		)
+
+		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
+		verify(provider).triggerActiveCheck(device)
+		verify(provider, never()).refreshProperties(device, setOf("operation_mode_right"))
 	}
 
 	@Test
