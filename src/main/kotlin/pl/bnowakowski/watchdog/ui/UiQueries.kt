@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Repository
 import pl.bnowakowski.watchdog.domain.CheckRunStatus
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
+import pl.bnowakowski.watchdog.domain.CheckRunRuleCoverageStatus
 import pl.bnowakowski.watchdog.domain.DeviceCheckStatus
 import pl.bnowakowski.watchdog.domain.FixAttemptStatus
 import pl.bnowakowski.watchdog.domain.NotificationEventStatus
@@ -48,7 +49,7 @@ class UiQueries(
 	fun latestCheckRun(): CheckRunRow? =
 		jdbc.query(
 			"""
-			SELECT id, trigger_type, status, started_at, finished_at, summary
+			SELECT id, trigger_type, status, rule_coverage_status, started_at, finished_at, summary
 			FROM check_run
 			ORDER BY started_at DESC, id DESC
 			LIMIT 1
@@ -59,7 +60,7 @@ class UiQueries(
 	fun recentCheckRuns(limit: Int = 50): List<CheckRunRow> =
 		jdbc.query(
 			"""
-			SELECT id, trigger_type, status, started_at, finished_at, summary
+			SELECT id, trigger_type, status, rule_coverage_status, started_at, finished_at, summary
 			FROM check_run
 			ORDER BY started_at DESC, id DESC
 			LIMIT :limit
@@ -301,6 +302,7 @@ class UiQueries(
 			id = getLong("id"),
 			triggerType = CheckRunTriggerType.valueOf(getString("trigger_type")),
 			status = CheckRunStatus.valueOf(getString("status")),
+			ruleCoverageStatus = getString("rule_coverage_status")?.let(CheckRunRuleCoverageStatus::valueOf),
 			startedAt = getTimestamp("started_at").toInstant(),
 			finishedAt = getTimestamp("finished_at")?.toInstant(),
 			summary = getString("summary")?.let(objectMapper::readTree),
@@ -410,6 +412,7 @@ data class CheckRunRow(
 	val id: Long,
 	val triggerType: CheckRunTriggerType,
 	val status: CheckRunStatus,
+	val ruleCoverageStatus: CheckRunRuleCoverageStatus?,
 	val startedAt: Instant,
 	val finishedAt: Instant?,
 	val summary: JsonNode?,

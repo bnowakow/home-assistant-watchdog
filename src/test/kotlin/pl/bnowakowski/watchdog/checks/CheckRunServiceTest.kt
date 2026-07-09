@@ -45,6 +45,7 @@ import tools.jackson.databind.ObjectMapper
 
 class CheckRunServiceTest {
 	private val queries: CheckRunQueries = mock()
+	private val ruleCoverageService: CheckRunRuleCoverageService = mock()
 	private val resolver: EffectiveRuleResolver = mock()
 	private val evaluator: CheckEvaluator = mock()
 	private val parameterHistoryWriter: ParameterHistoryWriter = mock()
@@ -57,6 +58,7 @@ class CheckRunServiceTest {
 	private val clock = Clock.fixed(Instant.parse("2026-06-30T19:00:00Z"), ZoneOffset.UTC)
 	private val service = CheckRunService(
 		queries,
+		ruleCoverageService,
 		resolver,
 		evaluator,
 		parameterHistoryWriter,
@@ -118,6 +120,7 @@ class CheckRunServiceTest {
 		verify(parameterHistoryWriter).cleanupExpiredHistory()
 		verify(notificationService).notifyRuleResult(any())
 		verify(autoFixService).maybeFix(any())
+		verify(ruleCoverageService).recalculateAll()
 	}
 
 	@Test
@@ -137,6 +140,7 @@ class CheckRunServiceTest {
 		verify(queries).insertDeviceResult(eq(42), eq(1), eq(DeviceCheckStatus.SKIPPED), any(), eq(clock.instant()))
 		verify(queries, never()).insertRuleResult(any(), any(), any(), any(), any(), any())
 		verify(parameterHistoryWriter).recordCheck(42, report.deviceResults.single())
+		verify(ruleCoverageService).recalculateAll()
 	}
 
 	@Test
@@ -168,6 +172,7 @@ class CheckRunServiceTest {
 	fun `marks run timed out when timeout expires`() {
 		val timeoutService = CheckRunService(
 			queries,
+			ruleCoverageService,
 			resolver,
 			evaluator,
 			parameterHistoryWriter,
@@ -198,6 +203,7 @@ class CheckRunServiceTest {
 		)
 		val summary = argumentCaptor<JsonNode>()
 		verify(queries).completeRun(eq(42), eq(CheckRunStatus.TIMED_OUT), eq(clock.instant()), summary.capture())
+		verify(ruleCoverageService).recalculateAll()
 		assertEquals(
 			objectMapper.createObjectNode()
 				.put(

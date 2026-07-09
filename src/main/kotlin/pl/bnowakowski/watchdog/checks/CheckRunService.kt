@@ -36,6 +36,7 @@ import tools.jackson.databind.ObjectMapper
 @Service
 class CheckRunService(
 	private val queries: CheckRunQueries,
+	private val ruleCoverageService: CheckRunRuleCoverageService,
 	private val effectiveRuleResolver: EffectiveRuleResolver,
 	private val evaluator: CheckEvaluator,
 	private val parameterHistoryWriter: ParameterHistoryWriter,
@@ -85,6 +86,7 @@ class CheckRunService(
 					val finishedAt = clock.instant()
 					transactionOperations.executeWithoutResult {
 						queries.completeRun(checkRunId, CheckRunStatus.FAILED, finishedAt, failureSummary(error))
+						ruleCoverageService.recalculateAll()
 					}
 				}
 				throw error
@@ -98,6 +100,7 @@ class CheckRunService(
 			val finishedAt = clock.instant()
 			transactionOperations.executeWithoutResult {
 				queries.completeRun(checkRunId, CheckRunStatus.TIMED_OUT, finishedAt, timeoutSummary(timeout))
+				ruleCoverageService.recalculateAll()
 			}
 			throw CheckRunTimedOutException(timeout)
 		} finally {
@@ -113,7 +116,7 @@ class CheckRunService(
 		timedOut: AtomicBoolean,
 	): CheckRunReport {
 		val devices = queries.loadEnabledDevices()
-		progressTracker.start(checkRunId, triggerType, devices.size, startedAt)
+		progressTracker.start(checkRunId, triggerType, devices.map(Device::displayName), startedAt)
 		val activeViews = mutableListOf<EffectiveRulesView>()
 		val skippedResults = mutableMapOf<Long, EvaluatedDeviceCheck>()
 		devices.forEach { device ->
@@ -127,6 +130,10 @@ class CheckRunService(
 			}
 			progressTracker.evaluationCompleted(device.displayName)
 		}
+		progressTracker.stage(
+			stage = CheckRunProgressStage.WAITING,
+			waitingFor = "Evaluating device snapshots and active provider checks",
+		)
 		val evaluatedResults = if (activeViews.isEmpty()) {
 			emptyMap()
 		} else {
@@ -137,17 +144,21 @@ class CheckRunService(
 		}
 		deviceResults.forEach {
 			throwIfTimedOut(timedOut)
+			progressTracker.persisting(it.device.displayName)
 			val persistedRuleResults = persistDeviceResult(checkRunId, it)
 			persistedRuleResults.forEach(notificationService::notifyRuleResult)
 			persistedRuleResults.forEach(autoFixService::maybeFix)
 			parameterHistoryWriter.recordCheck(checkRunId, it)
+			progressTracker.persistenceCompleted(it.device.displayName)
 		}
 		throwIfTimedOut(timedOut)
+		progressTracker.stage(CheckRunProgressStage.CLEANUP, waitingFor = "Cleaning up expired parameter history")
 		parameterHistoryWriter.cleanupExpiredHistory()
 		val finishedAt = clock.instant()
 		val status = CheckRunStatus.COMPLETED
 		if (!timedOut.get()) {
 			queries.completeRun(checkRunId, status, finishedAt, summary(deviceResults))
+			ruleCoverageService.recalculateAll()
 		}
 		return CheckRunReport(
 			checkRunId = checkRunId,

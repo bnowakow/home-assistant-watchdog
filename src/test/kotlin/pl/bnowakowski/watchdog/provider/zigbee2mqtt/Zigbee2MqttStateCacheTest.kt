@@ -80,6 +80,24 @@ class Zigbee2MqttStateCacheTest {
 		assertEquals(17.0, state?.batteryLevel)
 		assertFalse(state?.available ?: true)
 		assertEquals(Instant.parse("2026-06-30T18:00:00Z"), state?.lastReceivedAt)
+		assertEquals(Instant.parse("2026-06-30T18:00:00Z"), state?.lastSeenAt)
+	}
+
+	@Test
+	fun `tracks per-device last seen from Zigbee2MQTT payload`() {
+		cache.updateBridgeDevices(
+			"""
+			[{"ieee_address":"0x1","friendly_name":"Bedroom Thermostat","definition":{"model":"TS0601"}}]
+			""".trimIndent().toByteArray(),
+		)
+		cache.updateDeviceState(
+			"Bedroom Thermostat",
+			"""{"battery":17,"last_seen":"2026-06-30T17:59:45Z","local_temperature":21.5}""".toByteArray(),
+		)
+
+		val state = cache.deviceStateByIeeeAddress("0x1")
+		assertEquals(Instant.parse("2026-06-30T18:00:00Z"), state?.lastReceivedAt)
+		assertEquals(Instant.parse("2026-06-30T17:59:45Z"), state?.lastSeenAt)
 	}
 
 	@Test

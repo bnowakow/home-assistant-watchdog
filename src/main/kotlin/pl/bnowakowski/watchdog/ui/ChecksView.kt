@@ -1,5 +1,6 @@
 package pl.bnowakowski.watchdog.ui
 
+import java.time.Duration
 import com.vaadin.flow.component.button.Button
 import com.vaadin.flow.component.AttachEvent
 import com.vaadin.flow.component.DetachEvent
@@ -17,10 +18,14 @@ import com.vaadin.flow.data.renderer.ComponentRenderer
 import com.vaadin.flow.router.Route
 import com.vaadin.flow.server.auth.AnonymousAllowed
 import pl.bnowakowski.watchdog.checks.CheckRunBackgroundRunner
+import pl.bnowakowski.watchdog.checks.CheckRunProgress
+import pl.bnowakowski.watchdog.checks.CheckRunRetryCategory
+import pl.bnowakowski.watchdog.checks.CheckRunProgressStage
 import pl.bnowakowski.watchdog.checks.CheckRunProgressTracker
 import pl.bnowakowski.watchdog.checks.CheckRunStartResult
 import pl.bnowakowski.watchdog.domain.CheckRunStatus
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
+import pl.bnowakowski.watchdog.domain.CheckRunRuleCoverageStatus
 import pl.bnowakowski.watchdog.domain.RuleCheckStatus
 import pl.bnowakowski.watchdog.security.CurrentAppUserService
 import tools.jackson.databind.JsonNode
@@ -40,6 +45,7 @@ class ChecksView(
 	private val ruleResultsGrid = Grid(CheckRunRuleResultRow::class.java, false)
 	private var selectedRun: CheckRunRow? = null
 	private var finishListener: AutoCloseable? = null
+	private var pollListener: com.vaadin.flow.shared.Registration? = null
 
 	init {
 		setSizeFull()
@@ -58,9 +64,16 @@ class ChecksView(
 		finishListener = progressTracker.addFinishListener {
 			ui.access { refresh() }
 		}
+		pollListener = ui.addPollListener {
+			if (selectedRun?.status == CheckRunStatus.RUNNING || progressTracker.snapshot() != null) {
+				refresh()
+			}
+		}
 	}
 
 	override fun onDetach(detachEvent: DetachEvent) {
+		pollListener?.remove()
+		pollListener = null
 		finishListener?.close()
 		finishListener = null
 		super.onDetach(detachEvent)
@@ -87,10 +100,8 @@ class ChecksView(
 	private fun configureRunsGrid() {
 		grid.addColumn(CheckRunRow::id).setHeader("ID").setAutoWidth(true)
 		grid.addColumn(CheckRunRow::triggerType).setHeader("Trigger").setAutoWidth(true)
-		grid
-			.addColumn(ComponentRenderer { row -> statusCell(row) })
-			.setHeader("Status")
-			.setAutoWidth(true)
+		grid.addColumn { it.status.name }.setHeader("Status").setAutoWidth(true)
+		grid.addColumn(ComponentRenderer { row -> ruleCoverageStatusCell(row.ruleCoverageStatus) }).setHeader("Rule coverage").setAutoWidth(true)
 		grid.addColumn(UiDateTimes.relativeRenderer<CheckRunRow> { it.startedAt }).setHeader("Started").setAutoWidth(true)
 		grid.addColumn(UiDateTimes.relativeRenderer<CheckRunRow> { it.finishedAt }).setHeader("Finished").setAutoWidth(true)
 		grid.addColumn { summaryLabel(it.summary, "healthy", "devices") }.setHeader("Devices")
@@ -164,6 +175,7 @@ class ChecksView(
 		selectedRun = run
 		val deviceRows = uiQueries.checkRunDeviceResults(run.id)
 		val ruleRows = uiQueries.checkRunRuleResults(run.id)
+		val liveProgress = progressTracker.snapshot()?.takeIf { it.checkRunId == run.id }
 
 		deviceResultsGrid.setItems(deviceRows)
 		ruleResultsGrid.setItems(ruleRows)
@@ -178,7 +190,7 @@ class ChecksView(
 				UiDateTimes.relativeCell(run.finishedAt),
 			),
 			HorizontalLayout(
-				summary("Devices", summaryValue(run.summary, "devices").toString()),
+				summary("Devices", (liveProgress?.totalDevices ?: summaryValue(run.summary, "devices")).toString()),
 				summary("Healthy", summaryValue(run.summary, "healthy").toString()),
 				summary("Skipped", summaryValue(run.summary, "skipped").toString()),
 				summary("Needs attention", deviceRows.count { it.status.name !in setOf("HEALTHY", "SKIPPED") }.toString()),
@@ -187,6 +199,9 @@ class ChecksView(
 				summary("Rules skipped", summaryValue(run.summary, "rules_skipped").toString()),
 			).apply { setWidthFull() },
 		)
+		if (liveProgress != null) {
+			detail.add(liveProgressSection(liveProgress, deviceRows))
+		}
 		run.summary?.get("error")?.text()?.let { detail.add(Span("Error: $it")) }
 		detail.add(
 			H3("Rules results"),
@@ -194,6 +209,33 @@ class ChecksView(
 			H3("Device results"),
 			deviceResultsGrid,
 		)
+	}
+
+	private fun liveProgressSection(progress: CheckRunProgress, deviceRows: List<CheckRunDeviceResultRow>): VerticalLayout {
+		val completedDeviceNames = deviceRows.map { it.deviceName }
+		val pendingDeviceNames = progress.deviceNames.filterNot { completedDeviceNames.contains(it) }
+		return VerticalLayout(
+			H3("Live progress"),
+			HorizontalLayout(
+				summary("Finished", completedDeviceNames.size.toString()),
+				summary("Pending", pendingDeviceNames.size.toString()),
+				summary("Evaluated", progress.evaluatedDevices.toString()),
+				summary("Persisted", progress.persistedDevices.toString()),
+			).apply { setWidthFull() },
+			Span("Current stage: ${progress.stage.label()}"),
+			Span("Current device: ${progress.currentDeviceName ?: "-"}"),
+			Span("Waiting for: ${progress.waitingFor ?: "Nothing blocked right now"}"),
+			Span("Retry category: ${progress.retryState?.category?.label() ?: "-"}"),
+			Span("Retry attempt: ${progress.retryState?.let { "${it.currentAttempt}/${it.totalAttempts}" } ?: "-"}"),
+			Span("Current timeout before next retry: ${progress.retryState?.currentTimeout?.let(::formatDuration) ?: "-"}"),
+			Span("Finished devices: ${completedDeviceNames.joinToString().ifBlank { "-" }}"),
+			Span("Pending devices: ${pendingDeviceNames.joinToString().ifBlank { "-" }}"),
+		).apply {
+			width = "100%"
+			style.set("border", "1px solid var(--lumo-contrast-20pct)")
+			style.set("border-radius", "8px")
+			style.set("padding", "var(--lumo-space-m)")
+		}
 	}
 
 	private fun summary(label: String, value: String) =
@@ -231,23 +273,45 @@ class ChecksView(
 	private fun summaryValue(summary: JsonNode?, field: String): Int =
 		summary?.get(field)?.asInt(0) ?: 0
 
+	private fun CheckRunProgressStage.label(): String =
+		when (this) {
+			CheckRunProgressStage.PREPARING -> "Preparing device list"
+			CheckRunProgressStage.RESOLVING_RULES -> "Resolving rules"
+			CheckRunProgressStage.WAITING -> "Waiting for provider data"
+			CheckRunProgressStage.PERSISTING_RESULTS -> "Persisting results"
+			CheckRunProgressStage.CLEANUP -> "Cleanup"
+		}
+
+	private fun CheckRunRetryCategory.label(): String =
+		when (this) {
+			CheckRunRetryCategory.ACTIVE_CHECK -> "Active check refresh"
+			CheckRunRetryCategory.MISSING_PROPERTY_REFRESH -> "Missing property refresh"
+		}
+
+	private fun formatDuration(duration: Duration): String {
+		val millis = duration.toMillis()
+		return if (millis < 1_000) {
+			"$millis ms"
+		} else {
+			"${duration.seconds} s"
+		}
+	}
+
 	private fun messageCell(row: CheckRunRuleResultRow): Span =
 		tooltipCell(row.message ?: "-", "34rem", row.message != null)
 
-	private fun statusCell(row: CheckRunRow): Span {
-		val statusType = when (row.status) {
-			CheckRunStatus.COMPLETED -> {
-				val failedRules = summaryValue(row.summary, "rules_mismatch") + summaryValue(row.summary, "rules_error")
-				if (failedRules > 0) PillStatus.ERROR else PillStatus.SUCCESS
-			}
-			CheckRunStatus.FAILED -> PillStatus.ERROR
-			CheckRunStatus.TIMED_OUT,
-			CheckRunStatus.STALE,
-			-> PillStatus.WARNING
-			CheckRunStatus.RUNNING -> PillStatus.INFO
+	private fun ruleCoverageStatusCell(status: CheckRunRuleCoverageStatus?): Span =
+		if (status == null) {
+			Span("N/A")
+		} else {
+			statusPill(
+				status.name,
+				when (status) {
+					CheckRunRuleCoverageStatus.PASSED -> PillStatus.SUCCESS
+					CheckRunRuleCoverageStatus.FAILED -> PillStatus.ERROR
+				},
+			)
 		}
-		return statusPill(row.status.name, statusType)
-	}
 
 	private fun tooltipCell(text: String, maxWidth: String, showTooltip: Boolean = true): Span {
 		val cell = Span(text).apply {

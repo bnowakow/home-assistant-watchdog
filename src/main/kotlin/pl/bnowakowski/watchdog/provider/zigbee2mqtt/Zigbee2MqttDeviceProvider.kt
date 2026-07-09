@@ -59,7 +59,7 @@ class Zigbee2MqttDeviceProvider(
 			providerDeviceId = device.providerDeviceId,
 			observedAt = clock.instant(),
 			available = bridgeHealth.state != ZigbeeBridgeState.OFFLINE && state?.available == true,
-			lastSeenAt = state?.lastReceivedAt,
+			lastSeenAt = state?.lastSeenAt,
 			batteryLevel = state?.batteryLevel,
 			payload = payload,
 			properties = state?.payload?.toPropertyMap().orEmpty(),

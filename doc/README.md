@@ -39,6 +39,12 @@ Project documentation, specifications, and implementation plans.
 - Runtime scheduling can be disabled independently from the checker with
   `WATCHDOG_CHECK_SCHEDULED_ENABLED=false`. Set `WATCHDOG_CHECK_RUN_ON_STARTUP=true` to queue one
   scheduled check when the application is ready; `WATCHDOG_CHECK_RUN_TIMEOUT` bounds each run.
+  `WATCHDOG_RULE_COVERAGE_PREVIOUS_CHECKS` controls the rolling rule-coverage window used on
+  **Checks**: each run is evaluated against the current completed run plus that many previous
+  completed runs. The UI shows `PASSED` when every enabled rule has at least one `MATCH` in the
+  window, `FAILED` when the window is complete but some enabled rule has no match, and `N/A` when
+  there are not enough previous completed runs. The status is persisted and recalculated for all
+  runs on application startup when the variable changes.
 - Runtime defaults for fixes come from `WATCHDOG_FIX_DEFAULT_RETRY_COUNT`,
   `WATCHDOG_FIX_DEFAULT_RETRY_DELAY_SECONDS`, and `WATCHDOG_FIX_DEFAULT_COOLDOWN_SECONDS`.
   The sample `.env` raises the retry count and retry delay for local testing, but the application

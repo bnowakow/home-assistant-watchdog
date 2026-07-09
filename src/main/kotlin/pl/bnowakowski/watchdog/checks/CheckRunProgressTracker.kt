@@ -1,5 +1,6 @@
 package pl.bnowakowski.watchdog.checks
 
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -11,30 +12,101 @@ class CheckRunProgressTracker {
 	private val current = AtomicReference<CheckRunProgress?>(null)
 	private val finishListeners = CopyOnWriteArrayList<(Long) -> Unit>()
 
-	fun start(checkRunId: Long, triggerType: CheckRunTriggerType, totalDevices: Int, startedAt: Instant) {
+	fun start(
+		checkRunId: Long,
+		triggerType: CheckRunTriggerType,
+		deviceNames: List<String>,
+		startedAt: Instant,
+	) {
 		current.set(
 			CheckRunProgress(
 				checkRunId = checkRunId,
 				triggerType = triggerType,
-				totalDevices = totalDevices,
-				completedDevices = 0,
+				totalDevices = deviceNames.size,
+				deviceNames = deviceNames,
+				evaluatedDeviceNames = emptyList(),
+				persistedDeviceNames = emptyList(),
 				currentDeviceName = null,
+				stage = CheckRunProgressStage.PREPARING,
+				waitingFor = null,
+				retryState = null,
 				startedAt = startedAt,
 			),
 		)
 	}
 
+	fun stage(
+		stage: CheckRunProgressStage,
+		currentDeviceName: String? = null,
+		waitingFor: String? = null,
+		retryState: CheckRunRetryState? = null,
+	) {
+		current.updateAndGet { progress ->
+			progress?.copy(
+				stage = stage,
+				currentDeviceName = currentDeviceName ?: progress.currentDeviceName,
+				waitingFor = waitingFor,
+				retryState = retryState,
+			)
+		}
+	}
+
 	fun evaluating(deviceName: String) {
 		current.updateAndGet { progress ->
-			progress?.copy(currentDeviceName = deviceName)
+			progress?.copy(
+				stage = CheckRunProgressStage.RESOLVING_RULES,
+				currentDeviceName = deviceName,
+				waitingFor = null,
+				retryState = null,
+			)
 		}
 	}
 
 	fun evaluationCompleted(deviceName: String) {
 		current.updateAndGet { progress ->
 			progress?.copy(
-				completedDevices = (progress.completedDevices + 1).coerceAtMost(progress.totalDevices),
+				evaluatedDeviceNames = (progress.evaluatedDeviceNames + deviceName).distinct(),
 				currentDeviceName = deviceName,
+				waitingFor = null,
+				retryState = null,
+			)
+		}
+	}
+
+	fun waiting(
+		waitingFor: String,
+		currentDeviceName: String? = null,
+		retryState: CheckRunRetryState? = null,
+	) {
+		current.updateAndGet { progress ->
+			progress?.copy(
+				stage = CheckRunProgressStage.WAITING,
+				currentDeviceName = currentDeviceName ?: progress.currentDeviceName,
+				waitingFor = waitingFor,
+				retryState = retryState,
+			)
+		}
+	}
+
+	fun persisting(deviceName: String) {
+		current.updateAndGet { progress ->
+			progress?.copy(
+				stage = CheckRunProgressStage.PERSISTING_RESULTS,
+				currentDeviceName = deviceName,
+				waitingFor = null,
+				retryState = null,
+			)
+		}
+	}
+
+	fun persistenceCompleted(deviceName: String) {
+		current.updateAndGet { progress ->
+			progress?.copy(
+				stage = CheckRunProgressStage.PERSISTING_RESULTS,
+				currentDeviceName = deviceName,
+				persistedDeviceNames = (progress.persistedDeviceNames + deviceName).distinct(),
+				waitingFor = null,
+				retryState = null,
 			)
 		}
 	}
@@ -59,10 +131,44 @@ data class CheckRunProgress(
 	val checkRunId: Long,
 	val triggerType: CheckRunTriggerType,
 	val totalDevices: Int,
-	val completedDevices: Int,
+	val deviceNames: List<String>,
+	val evaluatedDeviceNames: List<String>,
+	val persistedDeviceNames: List<String>,
 	val currentDeviceName: String?,
+	val stage: CheckRunProgressStage,
+	val waitingFor: String?,
+	val retryState: CheckRunRetryState?,
 	val startedAt: Instant,
 ) {
 	val fraction: Double
-		get() = if (totalDevices == 0) 0.0 else completedDevices.toDouble() / totalDevices.toDouble()
+		get() = if (totalDevices == 0) 0.0 else persistedDevices.toDouble() / totalDevices.toDouble()
+
+	val evaluatedDevices: Int
+		get() = evaluatedDeviceNames.size
+
+	val persistedDevices: Int
+		get() = persistedDeviceNames.size
+
+	val pendingDeviceNames: List<String>
+		get() = deviceNames.filterNot { persistedDeviceNames.contains(it) }
+}
+
+enum class CheckRunProgressStage {
+	PREPARING,
+	RESOLVING_RULES,
+	WAITING,
+	PERSISTING_RESULTS,
+	CLEANUP,
+}
+
+data class CheckRunRetryState(
+	val category: CheckRunRetryCategory,
+	val currentAttempt: Int,
+	val totalAttempts: Int,
+	val currentTimeout: Duration,
+)
+
+enum class CheckRunRetryCategory {
+	ACTIVE_CHECK,
+	MISSING_PROPERTY_REFRESH,
 }

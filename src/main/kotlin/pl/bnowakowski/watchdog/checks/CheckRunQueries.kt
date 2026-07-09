@@ -11,6 +11,7 @@ import org.springframework.jdbc.support.GeneratedKeyHolder
 import org.springframework.stereotype.Repository
 import pl.bnowakowski.watchdog.domain.CheckRunStatus
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
+import pl.bnowakowski.watchdog.domain.CheckRunRuleCoverageStatus
 import pl.bnowakowski.watchdog.domain.Criticality
 import pl.bnowakowski.watchdog.domain.Device
 import pl.bnowakowski.watchdog.domain.DeviceCheckStatus
@@ -73,6 +74,65 @@ class CheckRunQueries(
 				"status" to status.name,
 				"finishedAt" to finishedAt.toSqlTimestamp(),
 				"summary" to objectMapper.writeValueAsString(summary),
+			),
+		)
+	}
+
+	fun loadCheckRunsForCoverage(): List<CheckRunCoverageRow> =
+		jdbc.query(
+			"""
+			SELECT id, status, started_at
+			FROM check_run
+			ORDER BY started_at ASC, id ASC
+			""".trimIndent(),
+			emptyMap<String, Any?>(),
+		) { rs, _ ->
+			CheckRunCoverageRow(
+				id = rs.getLong("id"),
+				status = CheckRunStatus.valueOf(rs.getString("status")),
+				startedAt = rs.getTimestamp("started_at").toInstant(),
+			)
+		}
+
+	fun loadEnabledRuleIds(): Set<Long> =
+		jdbc.query(
+			"""
+			SELECT id
+			FROM device_group_rule
+			WHERE enabled = true
+			""".trimIndent(),
+			emptyMap<String, Any?>(),
+		) { rs, _ -> rs.getLong("id") }.toSet()
+
+	fun loadMatchedRuleIdsByRun(): Map<Long, Set<Long>> =
+		jdbc.query(
+			"""
+			SELECT dcr.check_run_id, rcr.rule_id
+			FROM rule_check_result rcr
+			JOIN device_check_result dcr ON dcr.id = rcr.device_check_result_id
+			JOIN device_group_rule r ON r.id = rcr.rule_id
+			WHERE rcr.status = :matchStatus
+			  AND r.enabled = true
+			GROUP BY dcr.check_run_id, rcr.rule_id
+			""".trimIndent(),
+			mapOf("matchStatus" to RuleCheckStatus.MATCH.name),
+		) { rs, _ ->
+			rs.getLong("check_run_id") to rs.getLong("rule_id")
+		}.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+
+	fun updateRuleCoverageStatus(
+		checkRunId: Long,
+		status: CheckRunRuleCoverageStatus?,
+	) {
+		jdbc.update(
+			"""
+			UPDATE check_run
+			SET rule_coverage_status = :status
+			WHERE id = :checkRunId
+			""".trimIndent(),
+			mapOf(
+				"checkRunId" to checkRunId,
+				"status" to status?.name,
 			),
 		)
 	}
@@ -192,3 +252,9 @@ class CheckRunQueries(
 	private fun Instant.toSqlTimestamp(): Timestamp =
 		Timestamp.from(this)
 }
+
+data class CheckRunCoverageRow(
+	val id: Long,
+	val status: CheckRunStatus,
+	val startedAt: Instant,
+)

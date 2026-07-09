@@ -43,7 +43,22 @@ class Zigbee2MqttDeviceProviderTest {
 		assertEquals(ProviderType.ZIGBEE2MQTT, snapshot.providerType)
 		assertTrue(snapshot.available)
 		assertEquals(88.0, snapshot.batteryLevel)
+		assertEquals(Instant.parse("2026-06-30T18:30:00Z"), snapshot.lastSeenAt)
 		assertEquals("ON", snapshot.properties[DevicePropertyRef(ProviderType.ZIGBEE2MQTT, "state_right")]?.asText())
+	}
+
+	@Test
+	fun `uses Zigbee2MQTT device last seen in snapshot when present`() {
+		cache.updateBridgeDevices(
+			"""[{"ieee_address":"0xabc","friendly_name":"Bedroom Switch","definition":{"model":"TS0012"}}]"""
+				.toByteArray(),
+		)
+		cache.updateAvailability("Bedroom Switch", "online".toByteArray())
+		cache.updateDeviceState("Bedroom Switch", """{"battery":88,"last_seen":"2026-06-30T18:29:45Z","state_right":"ON"}""".toByteArray())
+
+		val snapshot = provider.readSnapshot(device())
+
+		assertEquals(Instant.parse("2026-06-30T18:29:45Z"), snapshot.lastSeenAt)
 	}
 
 	@Test

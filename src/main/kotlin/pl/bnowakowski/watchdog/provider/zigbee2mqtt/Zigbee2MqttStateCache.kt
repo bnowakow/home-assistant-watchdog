@@ -5,6 +5,9 @@ package pl.bnowakowski.watchdog.provider.zigbee2mqtt
 
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import org.springframework.stereotype.Component
 import pl.bnowakowski.watchdog.domain.PowerSource
@@ -82,6 +85,7 @@ class Zigbee2MqttStateCache(
 				friendlyName = friendlyName,
 				available = available,
 				lastReceivedAt = now,
+				lastSeenAt = statesByFriendlyName[friendlyName]?.lastSeenAt ?: now,
 			),
 		) { previous, update ->
 			previous.copy(
@@ -94,12 +98,14 @@ class Zigbee2MqttStateCache(
 	fun updateDeviceState(friendlyName: String, payload: ByteArray) {
 		val root = objectMapper.readTree(payload)
 		val now = clock.instant()
+		val lastSeenAt = root.deviceLastSeenAt() ?: now
 		statesByFriendlyName.merge(
 			friendlyName,
 			ZigbeeDeviceState(
 				friendlyName = friendlyName,
 				payload = root,
 				lastReceivedAt = now,
+				lastSeenAt = lastSeenAt,
 				batteryLevel = root.numeric("battery"),
 				available = statesByFriendlyName[friendlyName]?.available ?: true,
 			),
@@ -107,6 +113,7 @@ class Zigbee2MqttStateCache(
 			previous.copy(
 				payload = update.payload,
 				lastReceivedAt = update.lastReceivedAt,
+				lastSeenAt = update.lastSeenAt,
 				batteryLevel = update.batteryLevel ?: previous.batteryLevel,
 			)
 		}
@@ -263,6 +270,7 @@ data class ZigbeeDeviceState(
 	val payload: JsonNode = JsonNodeFactory.instance.objectNode(),
 	val available: Boolean? = null,
 	val lastReceivedAt: Instant,
+	val lastSeenAt: Instant,
 	val batteryLevel: Double? = null,
 )
 
@@ -299,6 +307,26 @@ private fun JsonNode.text(field: String): String? =
 
 private fun JsonNode.numeric(field: String): Double? =
 	get(field)?.takeIf { it.isNumber }?.doubleValue()
+
+private fun JsonNode.deviceLastSeenAt(): Instant? {
+	val node = get("last_seen") ?: return null
+	return when {
+		node.isNumber -> parseEpochInstant(node.longValue())
+		node.isTextual -> parseLastSeenText(node.asText())
+		else -> null
+	}
+}
+
+private fun parseLastSeenText(value: String): Instant? {
+	val trimmed = value.trim()
+	return runCatching { Instant.parse(trimmed) }.getOrNull()
+		?: runCatching { OffsetDateTime.parse(trimmed).toInstant() }.getOrNull()
+		?: runCatching { LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC) }.getOrNull()
+		?: trimmed.toLongOrNull()?.let(::parseEpochInstant)
+}
+
+private fun parseEpochInstant(value: Long): Instant =
+	if (value >= 1_000_000_000_000L) Instant.ofEpochMilli(value) else Instant.ofEpochSecond(value)
 
 private fun JsonNode.valueType(): PropertyValueType =
 	when (text("type")?.lowercase()) {

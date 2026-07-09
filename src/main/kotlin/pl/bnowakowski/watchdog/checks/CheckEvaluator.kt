@@ -7,6 +7,7 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.lang.Math.multiplyExact
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import pl.bnowakowski.watchdog.domain.ComparisonOperator
 import pl.bnowakowski.watchdog.domain.Criticality
@@ -30,9 +31,12 @@ import tools.jackson.databind.node.JsonNodeFactory
 class CheckEvaluator(
 	private val providerRegistry: DeviceProviderRegistry,
 	private val properties: CheckProperties,
+	private val progressTracker: CheckRunProgressTracker,
 	private val clock: Clock = Clock.systemUTC(),
 	private val sleeper: CheckRetrySleeper = ThreadCheckRetrySleeper,
 ) {
+	private val logger = LoggerFactory.getLogger(javaClass)
+
 	fun evaluate(view: EffectiveRulesView): EvaluatedDeviceCheck {
 		return evaluateAll(listOf(view)).single()
 	}
@@ -120,8 +124,21 @@ class CheckEvaluator(
 			if (refreshRequests.isEmpty()) {
 				return snapshots
 			}
+			val retryDelay = missingPropertyRetryDelay(it)
+			progressTracker.waiting(
+				waitingFor =
+					"Refreshing missing provider properties " +
+						"(retry ${it + 1}/${properties.missingPropertyRetryCount}; delay ${formatDuration(retryDelay)})",
+				currentDeviceName = refreshRequests.keys.firstOrNull()?.displayName,
+				retryState = CheckRunRetryState(
+					category = CheckRunRetryCategory.MISSING_PROPERTY_REFRESH,
+					currentAttempt = it + 1,
+					totalAttempts = properties.missingPropertyRetryCount,
+					currentTimeout = retryDelay,
+				),
+			)
 			runCatching { provider.refreshProperties(refreshRequests) }
-			sleeper.sleep(missingPropertyRetryDelay(it))
+			sleeper.sleep(retryDelay)
 			refreshRequests.keys.forEach { device ->
 				val view = snapshots.keys.first { it.device == device }
 				snapshots[view] = provider.readSnapshot(device)
@@ -138,16 +155,57 @@ class CheckEvaluator(
 		val pendingViews = views.toMutableSet()
 		val results = mutableMapOf<EffectiveRulesView, ActiveCheckReadResult>()
 		val attempts = buildActiveCheckAttempts()
+		logger.info(
+			"Starting active check batch for provider={} devices={} attempts={} pollInterval={}",
+			provider.providerType,
+			views.size,
+			attempts.joinToString { formatDuration(it) },
+			formatDuration(properties.activeCheckPollInterval),
+		)
 		attempts.forEach { timeout ->
 			if (pendingViews.isEmpty()) {
 				return@forEach
 			}
+			val pendingDeviceNames = pendingViews.map { it.device.displayName }
+			progressTracker.waiting(
+				waitingFor =
+					"Waiting for ${provider.providerType} active check updates " +
+						"(retry ${attempts.indexOf(timeout) + 1}/${attempts.size}; timeout ${formatDuration(timeout)}; " +
+						"pending ${pendingDeviceNames.joinToString()})",
+				retryState = CheckRunRetryState(
+					category = CheckRunRetryCategory.ACTIVE_CHECK,
+					currentAttempt = attempts.indexOf(timeout) + 1,
+					totalAttempts = attempts.size,
+					currentTimeout = timeout,
+				),
+			)
 			runCatching { provider.triggerActiveChecks(pendingViews.map { it.device }) }
 			val refreshedSnapshots = awaitSnapshotUpdates(
 				provider = provider,
 				baselines = pendingViews.associateWith { baselineSnapshots.getValue(it).lastSeenAt },
 				timeout = timeout,
 			)
+			if (refreshedSnapshots.isNotEmpty()) {
+				logger.info(
+					"Active check attempt succeeded for provider={} timeout={} refreshed={}/{} devices={}",
+					provider.providerType,
+					formatDuration(timeout),
+					refreshedSnapshots.size,
+					pendingViews.size,
+					refreshedSnapshots.keys.joinToString { it.device.displayName },
+				)
+			}
+			val timedOutNames = pendingDeviceNames.filterNot { deviceName ->
+				refreshedSnapshots.keys.any { it.device.displayName == deviceName }
+			}
+			if (timedOutNames.isNotEmpty()) {
+				logger.info(
+					"Active check attempt timed out for provider={} timeout={} pending={}",
+					provider.providerType,
+					formatDuration(timeout),
+					timedOutNames.joinToString(),
+				)
+			}
 			refreshedSnapshots.forEach { (view, snapshot) ->
 				results[view] = ActiveCheckReadResult(
 					refreshed = true,
@@ -164,6 +222,18 @@ class CheckEvaluator(
 				message = activeCheckNotReceivedMessage(attempts),
 			)
 		}
+		if (pendingViews.isNotEmpty()) {
+			logger.warn(
+				"Active check batch failed for provider={} devices={} attempts={} lastSeen={}",
+				provider.providerType,
+				pendingViews.joinToString { it.device.displayName },
+				attempts.joinToString { formatDuration(it) },
+				pendingViews.joinToString { view ->
+					"${view.device.displayName}:${baselineSnapshots.getValue(view).lastSeenAt ?: "null"}"
+				},
+			)
+		}
+		progressTracker.stage(CheckRunProgressStage.WAITING, waitingFor = "Evaluating provider snapshots")
 		return results
 	}
 
@@ -227,7 +297,7 @@ class CheckEvaluator(
 	}
 
 	private fun activeCheckNotReceivedMessage(attempts: List<Duration>): String =
-		"Active check did not receive a fresh MQTT update after ${attempts.size} attempts " +
+		"Active check did not receive a fresh device update after ${attempts.size} attempts " +
 			"(${attempts.joinToString { formatDuration(it) }})."
 
 	private fun missingProviderResult(

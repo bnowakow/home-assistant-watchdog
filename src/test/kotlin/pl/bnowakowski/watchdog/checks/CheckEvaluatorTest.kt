@@ -129,7 +129,7 @@ class CheckEvaluatorTest {
 	}
 
 	@Test
-	fun `marks device as not received when active check never refreshes mqtt state`() {
+	fun `marks device as not received when active check never refreshes device state`() {
 		val device = device()
 		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
 		whenever(provider.confirmsActiveCheckUpdates()).thenReturn(true)
@@ -169,9 +169,38 @@ class CheckEvaluatorTest {
 		)
 
 		assertEquals(DeviceCheckStatus.NOT_RECEIVED, result.status)
-		assertTrue(result.message!!.contains("did not receive a fresh MQTT update"))
+		assertTrue(result.message!!.contains("did not receive a fresh device update"))
 		assertEquals(RuleCheckStatus.ERROR, result.ruleResults.single().status)
 		verify(provider, times(2)).triggerActiveChecks(listOf(device))
+	}
+
+	@Test
+	fun `accepts active check when last seen advances`() {
+		val device = device()
+		whenever(provider.providerType).thenReturn(ProviderType.ZIGBEE2MQTT)
+		whenever(provider.confirmsActiveCheckUpdates()).thenReturn(true)
+		whenever(provider.readSnapshot(device)).thenReturn(
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(10),
+			),
+			snapshot(
+				device,
+				mapOf("operation_mode_right" to objectMapper.readTree(""""decoupled"""")),
+				lastSeenAt = clock.instant().minusSeconds(1),
+			),
+		)
+
+		val result = evaluator().evaluate(
+			EffectiveRulesView(
+				device = device,
+				rules = listOf(rule(propertyPath = "operation_mode_right", expectedJson = """"decoupled"""")),
+			),
+		)
+
+		assertEquals(DeviceCheckStatus.HEALTHY, result.status)
+		verify(provider).triggerActiveChecks(listOf(device))
 	}
 
 	@Test
@@ -269,6 +298,7 @@ class CheckEvaluatorTest {
 				staleBatterySeconds = 86_400,
 				staleCriticalSeconds = 3_600,
 			),
+			progressTracker = CheckRunProgressTracker(),
 			clock = clock,
 			sleeper = CheckRetrySleeper(sleeps::add),
 		)
@@ -415,6 +445,7 @@ class CheckEvaluatorTest {
 				staleBatterySeconds = 86_400,
 				staleCriticalSeconds = 3_600,
 			),
+			progressTracker = CheckRunProgressTracker(),
 			clock = clock,
 			sleeper = CheckRetrySleeper(clock::advance),
 		)

@@ -48,7 +48,11 @@ Use this stage before enabling any writes.
 To keep manual checks available while pausing the scheduler, set
 `WATCHDOG_CHECK_SCHEDULED_ENABLED=false`. To queue one scheduled check as soon as the application is
 ready, set `WATCHDOG_CHECK_RUN_ON_STARTUP=true`. `WATCHDOG_CHECK_RUN_TIMEOUT` limits a single run so
-a stuck provider call cannot keep the run open indefinitely.
+a stuck provider call cannot keep the run open indefinitely. `WATCHDOG_RULE_COVERAGE_PREVIOUS_CHECKS`
+adds a rolling coverage status on `/checks` based on the current completed run plus that many
+previous completed runs. Use `0` to evaluate each run independently, `1` to require coverage across
+two consecutive completed runs, and so on. The `/checks` table keeps the raw run `Status` uncolored
+and shows the colored rolling result in the `Rule coverage` column as `PASSED`, `FAILED`, or `N/A`.
 
 ## Limited Auto-Fix
 

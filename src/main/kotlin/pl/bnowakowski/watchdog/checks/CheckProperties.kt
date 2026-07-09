@@ -26,10 +26,9 @@ data class CheckProperties(
 	@field:Min(1)
 	val missingPropertyRetryBackoffMultiplier: Long = 2,
 	@field:DurationMin(millis = 1)
-	val activeCheckWaitTimeout: Duration = Duration.ofSeconds(2),
+	val activeCheckWaitTimeout: Duration = Duration.ofSeconds(15),
 	@field:Min(0)
-	val activeCheckRetryCount: Int = 2,
-	@field:Min(2)
+	val activeCheckRetryCount: Int = 4,
 	val activeCheckBackoffMultiplier: Long = 2,
 	@field:DurationMin(millis = 1)
 	val activeCheckPollInterval: Duration = Duration.ofMillis(100),
@@ -39,4 +38,6 @@ data class CheckProperties(
 	val staleBatterySeconds: Long = 86_400,
 	@field:Min(1)
 	val staleCriticalSeconds: Long = 3_600,
+	@field:Min(0)
+	val ruleCoveragePreviousChecks: Int = 0,
 )

@@ -70,6 +70,24 @@ class CheckPropertiesTest {
 			}
 	}
 
+	@Test
+	fun `allows active check backoff multiplier of one`() {
+		contextRunner
+			.withPropertyValues("watchdog.check.active-check-backoff-multiplier=1")
+			.run { context ->
+				assertEquals(1, context.getBean(CheckProperties::class.java).activeCheckBackoffMultiplier)
+			}
+	}
+
+	@Test
+	fun `binds explicit rule coverage previous checks`() {
+		contextRunner
+			.withPropertyValues("watchdog.check.rule-coverage-previous-checks=3")
+			.run { context ->
+				assertEquals(3, context.getBean(CheckProperties::class.java).ruleCoveragePreviousChecks)
+			}
+	}
+
 	@Configuration
 	@EnableConfigurationProperties(CheckProperties::class)
 	private class TestConfiguration

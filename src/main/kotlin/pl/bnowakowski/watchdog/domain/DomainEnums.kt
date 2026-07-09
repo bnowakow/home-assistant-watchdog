@@ -63,6 +63,11 @@ enum class CheckRunStatus {
 	STALE,
 }
 
+enum class CheckRunRuleCoverageStatus {
+	PASSED,
+	FAILED,
+}
+
 enum class DeviceCheckStatus {
 	HEALTHY,
 	DEGRADED,

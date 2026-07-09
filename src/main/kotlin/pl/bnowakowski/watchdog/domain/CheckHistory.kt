@@ -16,6 +16,8 @@ data class CheckRun(
 	@Column("trigger_type")
 	val triggerType: CheckRunTriggerType,
 	val status: CheckRunStatus,
+	@Column("rule_coverage_status")
+	val ruleCoverageStatus: CheckRunRuleCoverageStatus? = null,
 	@Column("started_at")
 	val startedAt: Instant = Instant.now(),
 	@Column("finished_at")

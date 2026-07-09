@@ -113,7 +113,7 @@ class MainLayout(
 		}
 		progressBar.value = progress.fraction
 		val currentDevice = progress.currentDeviceName?.let { " / $it" } ?: ""
-		progressText.text = "Check #${progress.checkRunId}: ${progress.completedDevices}/${progress.totalDevices}$currentDevice"
+		progressText.text = "Check #${progress.checkRunId}: ${progress.persistedDevices}/${progress.totalDevices}$currentDevice"
 	}
 
 	private fun buildVersionBadge(): Div {

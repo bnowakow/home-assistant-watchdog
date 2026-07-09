@@ -12,6 +12,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Some terminals multiplex arrow keys as multi-byte escape sequences slowly enough
+# that dialog can interpret the leading Esc as "Cancel". Give ncurses more time.
+export ESCDELAY="${ESCDELAY:-1000}"
+
 ui_fallback_explained=0
 
 codex_command=()
@@ -105,20 +109,63 @@ read_prompt_answer() {
 	IFS= read -r "$variable_name"
 }
 
+read_menu_navigation() {
+	local variable_name=$1
+	local key
+	local sequence=""
+
+	if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+		IFS= read -rsn1 key </dev/tty || return 1
+		if [ "$key" = $'\e' ]; then
+			while IFS= read -rsn1 -t 0.05 key </dev/tty; do
+				sequence+="$key"
+			done
+			printf -v "$variable_name" '%s' $'\e'"$sequence"
+		else
+			printf -v "$variable_name" '%s' "$key"
+		fi
+		return
+	fi
+
+	read_prompt_answer "$variable_name"
+}
+
 prompt_menu() {
 	local title=$1
 	local text=$2
 	shift 2
+	local selection_file
+	local status
 
 	if can_use_dialog; then
-		dialog --stdout --title "$title" --menu "$text" 15 76 5 "$@" \
-			2>/dev/tty </dev/tty
+		selection_file=$(mktemp "${TMPDIR:-/tmp}/home-assistant-watchdog-menu.XXXXXX")
+		tmp_files+=("$selection_file")
+		exec 3>"$selection_file"
+		dialog --title "$title" --output-fd 3 --menu "$text" 15 76 5 "$@" \
+			>/dev/tty 2>/dev/tty </dev/tty
+		status=$?
+		exec 3>&-
+		if [ "$status" -eq 0 ]; then
+			cat "$selection_file"
+		else
+			return "$status"
+		fi
 		return
 	fi
 
 	if can_use_whiptail; then
-		whiptail --title "$title" --menu "$text" 15 76 5 "$@" \
-			3>&1 1>/dev/tty 2>&3 </dev/tty
+		selection_file=$(mktemp "${TMPDIR:-/tmp}/home-assistant-watchdog-menu.XXXXXX")
+		tmp_files+=("$selection_file")
+		exec 3>"$selection_file"
+		whiptail --title "$title" --output-fd 3 --menu "$text" 15 76 5 "$@" \
+			>/dev/tty 2>/dev/tty </dev/tty
+		status=$?
+		exec 3>&-
+		if [ "$status" -eq 0 ]; then
+			cat "$selection_file"
+		else
+			return "$status"
+		fi
 		return
 	fi
 
@@ -127,6 +174,60 @@ prompt_menu() {
 	local choices=("$@")
 	local index=1
 	local i
+	local option_count=$(( ${#choices[@]} / 2 ))
+	local selected=0
+	local answer
+	local escape_up=$'\e[A'
+	local escape_down=$'\e[B'
+
+	if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+		while true; do
+			printf '\033[2J\033[H' >/dev/tty
+			printf '%s\n%s\n\n' "$title" "$text" >/dev/tty
+			for ((i = 0; i < ${#choices[@]}; i += 2)); do
+				if [ $((i / 2)) -eq "$selected" ]; then
+					printf ' > %d. %s - %s\n' "$index" "${choices[$i]}" "${choices[$((i + 1))]}" >/dev/tty
+				else
+					printf '   %d. %s - %s\n' "$index" "${choices[$i]}" "${choices[$((i + 1))]}" >/dev/tty
+				fi
+				index=$((index + 1))
+			done
+			printf '\nUse Up/Down or 1-%d. Enter selects, Esc cancels.\n' "$option_count" >/dev/tty
+			index=1
+
+			if ! read_menu_navigation answer; then
+				printf '\nNo interactive input was available.\n' >&2
+				return 1
+			fi
+
+			case "$answer" in
+				"$escape_up")
+					selected=$(( (selected - 1 + option_count) % option_count ))
+					;;
+				"$escape_down")
+					selected=$(( (selected + 1) % option_count ))
+					;;
+				"")
+					printf '%s\n' "${choices[$((selected * 2))]}"
+					return 0
+					;;
+				$'\n'|$'\r')
+					printf '%s\n' "${choices[$((selected * 2))]}"
+					return 0
+					;;
+				$'\e')
+					return 1
+					;;
+				*)
+					if [[ "$answer" =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le "$option_count" ]; then
+						printf '%s\n' "${choices[$(((answer - 1) * 2))]}"
+						return 0
+					fi
+					;;
+			esac
+		done
+	fi
+
 	printf '%s\n%s\n' "$title" "$text" >&2
 	for ((i = 0; i < ${#choices[@]}; i += 2)); do
 		printf '  %d. %s - %s\n' "$index" "${choices[$i]}" "${choices[$((i + 1))]}" >&2
