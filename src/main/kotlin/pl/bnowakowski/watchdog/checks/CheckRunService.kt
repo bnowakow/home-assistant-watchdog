@@ -25,6 +25,7 @@ import pl.bnowakowski.watchdog.domain.CheckRunStatus
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
 import pl.bnowakowski.watchdog.domain.Device
 import pl.bnowakowski.watchdog.domain.DeviceCheckStatus
+import pl.bnowakowski.watchdog.domain.ProviderType
 import pl.bnowakowski.watchdog.domain.RuleCheckStatus
 import pl.bnowakowski.watchdog.fixes.AutoFixService
 import pl.bnowakowski.watchdog.history.ParameterHistoryWriter
@@ -117,39 +118,35 @@ class CheckRunService(
 	): CheckRunReport {
 		val devices = queries.loadEnabledDevices()
 		progressTracker.start(checkRunId, triggerType, devices.map(Device::displayName), startedAt)
-		val activeViews = mutableListOf<EffectiveRulesView>()
-		val skippedResults = mutableMapOf<Long, EvaluatedDeviceCheck>()
+		val activePlansByProvider = linkedMapOf<ProviderType, MutableList<ActiveDevicePlan>>()
+		val deviceResultsById = linkedMapOf<Long, EvaluatedDeviceCheck>()
 		devices.forEach { device ->
 			throwIfTimedOut(timedOut)
-			progressTracker.evaluating(device.displayName)
 			if (device.skipChecks) {
-				skippedResults[requireNotNull(device.id)] = skippedDeviceResult(device)
-			} else {
-				effectiveRuleResolver.resolveForDevice(requireNotNull(device.id))
-					?.let(activeViews::add)
+				progressTracker.evaluating(device.displayName)
+				val result = skippedDeviceResult(device)
+				progressTracker.evaluationCompleted(device.displayName)
+				persistEvaluatedResult(checkRunId, result)
+				deviceResultsById[requireNotNull(device.id)] = result
+				return@forEach
 			}
-			progressTracker.evaluationCompleted(device.displayName)
+			val view = effectiveRuleResolver.resolveForDevice(requireNotNull(device.id))
+				?: return@forEach
+			activePlansByProvider.getOrPut(device.providerType) { mutableListOf() }
+				.add(ActiveDevicePlan(view = view))
 		}
-		progressTracker.stage(
-			stage = CheckRunProgressStage.WAITING,
-			waitingFor = "Evaluating device snapshots and active provider checks",
-		)
-		val evaluatedResults = if (activeViews.isEmpty()) {
-			emptyMap()
-		} else {
-			evaluator.evaluateAll(activeViews).associateBy { requireNotNull(it.device.id) }
+		activePlansByProvider.values.forEach { plans ->
+			throwIfTimedOut(timedOut)
+			val results = evaluator.evaluateAll(plans.map(ActiveDevicePlan::view))
+			results.forEach { result ->
+				throwIfTimedOut(timedOut)
+				progressTracker.evaluationCompleted(result.device.displayName)
+				persistEvaluatedResult(checkRunId, result)
+				deviceResultsById[requireNotNull(result.device.id)] = result
+			}
 		}
 		val deviceResults = devices.mapNotNull { device ->
-			requireNotNull(device.id).let { skippedResults[it] ?: evaluatedResults[it] }
-		}
-		deviceResults.forEach {
-			throwIfTimedOut(timedOut)
-			progressTracker.persisting(it.device.displayName)
-			val persistedRuleResults = persistDeviceResult(checkRunId, it)
-			persistedRuleResults.forEach(notificationService::notifyRuleResult)
-			persistedRuleResults.forEach(autoFixService::maybeFix)
-			parameterHistoryWriter.recordCheck(checkRunId, it)
-			progressTracker.persistenceCompleted(it.device.displayName)
+			requireNotNull(device.id).let(deviceResultsById::get)
 		}
 		throwIfTimedOut(timedOut)
 		progressTracker.stage(CheckRunProgressStage.CLEANUP, waitingFor = "Cleaning up expired parameter history")
@@ -168,6 +165,15 @@ class CheckRunService(
 			finishedAt = finishedAt,
 			deviceResults = deviceResults,
 		)
+	}
+
+	private fun persistEvaluatedResult(checkRunId: Long, result: EvaluatedDeviceCheck) {
+		progressTracker.persisting(result.device.displayName)
+		val persistedRuleResults = persistDeviceResult(checkRunId, result)
+		persistedRuleResults.forEach(notificationService::notifyRuleResult)
+		persistedRuleResults.forEach(autoFixService::maybeFix)
+		parameterHistoryWriter.recordCheck(checkRunId, result)
+		progressTracker.persistenceCompleted(result.device.displayName)
 	}
 
 	private fun persistDeviceResult(
@@ -236,6 +242,10 @@ class CheckRunService(
 		}
 	}
 }
+
+private data class ActiveDevicePlan(
+	val view: EffectiveRulesView,
+)
 
 class CheckRunAlreadyRunningException : IllegalStateException("A check run is already running")
 

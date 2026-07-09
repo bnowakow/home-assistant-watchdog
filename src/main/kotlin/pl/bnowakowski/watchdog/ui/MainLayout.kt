@@ -17,7 +17,6 @@ import com.vaadin.flow.component.sidenav.SideNav
 import com.vaadin.flow.component.sidenav.SideNavItem
 import com.vaadin.flow.router.Layout
 import com.vaadin.flow.server.auth.AnonymousAllowed
-import com.vaadin.flow.shared.Registration
 import pl.bnowakowski.watchdog.checks.CheckRunProgressTracker
 import pl.bnowakowski.watchdog.security.CurrentAppUserService
 import pl.bnowakowski.watchdog.security.SecurityProperties
@@ -34,7 +33,7 @@ class MainLayout(
 	private val progressText = Span()
 	private val progressBar = ProgressBar(0.0, 1.0)
 	private val progressIndicator = HorizontalLayout(progressText, progressBar)
-	private var pollRegistration: Registration? = null
+	private var progressListener: AutoCloseable? = null
 
 	init {
 		primarySection = Section.DRAWER
@@ -94,14 +93,19 @@ class MainLayout(
 
 	override fun onAttach(attachEvent: AttachEvent) {
 		super.onAttach(attachEvent)
-		attachEvent.ui.pollInterval = 1_000
-		pollRegistration = attachEvent.ui.addPollListener { updateCheckProgress() }
+		val ui = attachEvent.ui
+		progressListener = progressTracker.addProgressListener {
+			ui.access {
+				updateCheckProgress()
+				ui.push()
+			}
+		}
 		updateCheckProgress()
 	}
 
 	override fun onDetach(detachEvent: DetachEvent) {
-		pollRegistration?.remove()
-		pollRegistration = null
+		progressListener?.close()
+		progressListener = null
 		super.onDetach(detachEvent)
 	}
 
@@ -113,7 +117,9 @@ class MainLayout(
 		}
 		progressBar.value = progress.fraction
 		val currentDevice = progress.currentDeviceName?.let { " / $it" } ?: ""
-		progressText.text = "Check #${progress.checkRunId}: ${progress.persistedDevices}/${progress.totalDevices}$currentDevice"
+		progressText.text =
+			"Check #${progress.checkRunId}: evaluated ${progress.evaluatedDevices}/${progress.totalDevices}, " +
+				"saved ${progress.persistedDevices}/${progress.totalDevices}$currentDevice"
 	}
 
 	private fun buildVersionBadge(): Div {

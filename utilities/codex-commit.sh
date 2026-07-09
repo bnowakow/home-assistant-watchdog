@@ -5,16 +5,21 @@ repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 
 tmp_files=()
+tmp_dirs=()
 cleanup() {
 	if [ "${#tmp_files[@]}" -gt 0 ]; then
 		rm -f "${tmp_files[@]}"
+	fi
+	if [ "${#tmp_dirs[@]}" -gt 0 ]; then
+		rm -rf "${tmp_dirs[@]}"
 	fi
 }
 trap cleanup EXIT
 
 # Some terminals multiplex arrow keys as multi-byte escape sequences slowly enough
-# that dialog can interpret the leading Esc as "Cancel". Give ncurses more time.
-export ESCDELAY="${ESCDELAY:-1000}"
+# that dialog can interpret the leading Esc as "Cancel". Give ncurses ample time.
+export ESCDELAY="${ESCDELAY:-5000}"
+export DIALOG_ESCDELAY="${DIALOG_ESCDELAY:-5000}"
 
 ui_fallback_explained=0
 
@@ -79,6 +84,56 @@ can_use_whiptail() {
 	command -v whiptail >/dev/null 2>&1 && can_use_terminal_ui
 }
 
+dialog_term() {
+	case "${TERM:-}" in
+		screen.xterm-256color)
+			printf 'screen.xterm-256color-codex'
+			;;
+		*)
+			printf '%s' "${TERM:-}"
+			;;
+	esac
+}
+
+dialog_terminfo_dir=
+ensure_dialog_terminfo() {
+	local source_file
+
+	if [ "${TERM:-}" != "screen.xterm-256color" ]; then
+		return 0
+	fi
+
+	if [ -n "${dialog_terminfo_dir:-}" ] && [ -d "$dialog_terminfo_dir" ]; then
+		return 0
+	fi
+
+	dialog_terminfo_dir=$(mktemp -d "${TMPDIR:-/tmp}/home-assistant-watchdog-dialog-terminfo.XXXXXX")
+	tmp_dirs+=("$dialog_terminfo_dir")
+	source_file="$dialog_terminfo_dir/screen.xterm-256color-codex.src"
+
+	infocmp screen.xterm-256color >"$source_file"
+	perl -0pi -e '
+		s/^screen\.xterm-256color\|GNU Screen with xterm using 256 colors,/screen.xterm-256color-codex|GNU Screen with xterm using 256 colors (Codex dialog keypad fix),/m;
+		s/smkx=\\E\[\?1h\\E=,\s*//m;
+		s/rmkx=\\E\[\?1l\\E>,\s*//m;
+		s/kcub1=\\EOD/kcub1=\\E[D/m;
+		s/kcud1=\\EOB/kcud1=\\E[B/m;
+		s/kcuf1=\\EOC/kcuf1=\\E[C/m;
+		s/kcuu1=\\EOA/kcuu1=\\E[A/m;
+	' "$source_file"
+	tic -x -o "$dialog_terminfo_dir" "$source_file" >/dev/null 2>&1
+}
+
+run_dialog() {
+	local dialog_argv=("$@")
+	ensure_dialog_terminfo
+	if [ -n "${dialog_terminfo_dir:-}" ]; then
+		TERMINFO="$dialog_terminfo_dir" TERM="$(dialog_term)" dialog "${dialog_argv[@]}"
+	else
+		TERM="$(dialog_term)" dialog "${dialog_argv[@]}"
+	fi
+}
+
 explain_plain_prompt_fallback() {
 	local reason
 
@@ -141,7 +196,7 @@ prompt_menu() {
 		selection_file=$(mktemp "${TMPDIR:-/tmp}/home-assistant-watchdog-menu.XXXXXX")
 		tmp_files+=("$selection_file")
 		exec 3>"$selection_file"
-		dialog --title "$title" --output-fd 3 --menu "$text" 15 76 5 "$@" \
+		run_dialog --title "$title" --output-fd 3 --menu "$text" 15 76 5 "$@" \
 			>/dev/tty 2>/dev/tty </dev/tty
 		status=$?
 		exec 3>&-
@@ -249,7 +304,7 @@ confirm() {
 	local text=$2
 
 	if can_use_dialog; then
-		dialog --title "$title" --yesno "$text" 20 90 >/dev/tty 2>&1 </dev/tty
+		run_dialog --title "$title" --yesno "$text" 20 90 >/dev/tty 2>&1 </dev/tty
 		return
 	fi
 
@@ -278,7 +333,7 @@ prompt_push_action() {
 	local status
 
 	if can_use_dialog; then
-		dialog \
+		run_dialog \
 			--title "Push" \
 			--yes-button "Push" \
 			--extra-button \

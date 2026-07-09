@@ -8,6 +8,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
 
 class CheckRunProgressTrackerTest {
@@ -33,6 +34,7 @@ class CheckRunProgressTrackerTest {
 		assertEquals(listOf("A"), progress.persistedDeviceNames)
 		assertEquals(listOf("B"), progress.pendingDeviceNames)
 		assertEquals("A", progress.currentDeviceName)
+		assertEquals(1, progress.visibleProgressDevices)
 		assertEquals(1, progress.persistedDevices)
 		assertEquals(0.5, progress.fraction)
 		assertNull(progress.retryState)
@@ -46,5 +48,24 @@ class CheckRunProgressTrackerTest {
 		tracker.finish(10)
 
 		assertNull(tracker.snapshot())
+	}
+
+	@Test
+	fun `notifies progress listeners on updates and finish`() {
+		val tracker = CheckRunProgressTracker()
+		val events = mutableListOf<CheckRunProgress?>()
+		val listener = tracker.addProgressListener(events::add)
+
+		tracker.start(10, CheckRunTriggerType.MANUAL, listOf("A"), Instant.parse("2026-07-09T12:00:00Z"))
+		tracker.evaluating("A")
+		tracker.finish(10)
+
+		listener.close()
+
+		assertEquals(3, events.size)
+		assertEquals(CheckRunProgressStage.PREPARING, events[0]?.stage)
+		assertEquals(CheckRunProgressStage.RESOLVING_RULES, events[1]?.stage)
+		assertNull(events[2])
+		assertTrue(events.take(2).all { it?.checkRunId == 10L })
 	}
 }

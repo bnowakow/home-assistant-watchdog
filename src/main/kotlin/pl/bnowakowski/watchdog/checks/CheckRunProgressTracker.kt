@@ -11,6 +11,7 @@ import pl.bnowakowski.watchdog.domain.CheckRunTriggerType
 class CheckRunProgressTracker {
 	private val current = AtomicReference<CheckRunProgress?>(null)
 	private val finishListeners = CopyOnWriteArrayList<(Long) -> Unit>()
+	private val progressListeners = CopyOnWriteArrayList<(CheckRunProgress?) -> Unit>()
 
 	fun start(
 		checkRunId: Long,
@@ -33,6 +34,7 @@ class CheckRunProgressTracker {
 				startedAt = startedAt,
 			),
 		)
+		notifyProgressListeners()
 	}
 
 	fun stage(
@@ -49,6 +51,7 @@ class CheckRunProgressTracker {
 				retryState = retryState,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun evaluating(deviceName: String) {
@@ -60,6 +63,7 @@ class CheckRunProgressTracker {
 				retryState = null,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun evaluationCompleted(deviceName: String) {
@@ -71,6 +75,7 @@ class CheckRunProgressTracker {
 				retryState = null,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun waiting(
@@ -86,6 +91,7 @@ class CheckRunProgressTracker {
 				retryState = retryState,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun persisting(deviceName: String) {
@@ -97,6 +103,7 @@ class CheckRunProgressTracker {
 				retryState = null,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun persistenceCompleted(deviceName: String) {
@@ -109,12 +116,14 @@ class CheckRunProgressTracker {
 				retryState = null,
 			)
 		}
+		notifyProgressListeners()
 	}
 
 	fun finish(checkRunId: Long) {
 		current.updateAndGet { progress ->
 			progress?.takeUnless { it.checkRunId == checkRunId }
 		}
+		notifyProgressListeners()
 		finishListeners.forEach { it(checkRunId) }
 	}
 
@@ -124,6 +133,16 @@ class CheckRunProgressTracker {
 	fun addFinishListener(listener: (Long) -> Unit): AutoCloseable {
 		finishListeners.add(listener)
 		return AutoCloseable { finishListeners.remove(listener) }
+	}
+
+	fun addProgressListener(listener: (CheckRunProgress?) -> Unit): AutoCloseable {
+		progressListeners.add(listener)
+		return AutoCloseable { progressListeners.remove(listener) }
+	}
+
+	private fun notifyProgressListeners() {
+		val snapshot = current.get()
+		progressListeners.forEach { it(snapshot) }
 	}
 }
 
@@ -140,8 +159,11 @@ data class CheckRunProgress(
 	val retryState: CheckRunRetryState?,
 	val startedAt: Instant,
 ) {
+	val visibleProgressDevices: Int
+		get() = maxOf(evaluatedDevices, persistedDevices)
+
 	val fraction: Double
-		get() = if (totalDevices == 0) 0.0 else persistedDevices.toDouble() / totalDevices.toDouble()
+		get() = if (totalDevices == 0) 0.0 else visibleProgressDevices.toDouble() / totalDevices.toDouble()
 
 	val evaluatedDevices: Int
 		get() = evaluatedDeviceNames.size

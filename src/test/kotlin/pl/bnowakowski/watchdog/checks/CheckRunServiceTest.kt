@@ -136,6 +136,7 @@ class CheckRunServiceTest {
 		assertEquals(DeviceCheckStatus.SKIPPED, report.deviceResults.single().status)
 		assertEquals("Device checks are skipped", report.deviceResults.single().message)
 		verify(resolver, never()).resolveForDevice(1)
+		verify(evaluator, never()).evaluate(any())
 		verify(evaluator, never()).evaluateAll(any())
 		verify(queries).insertDeviceResult(eq(42), eq(1), eq(DeviceCheckStatus.SKIPPED), any(), eq(clock.instant()))
 		verify(queries, never()).insertRuleResult(any(), any(), any(), any(), any(), any())
@@ -257,7 +258,8 @@ class CheckRunServiceTest {
 		val progress = progressTracker.snapshot()
 		assertEquals(42, progress?.checkRunId)
 		assertEquals(1, progress?.totalDevices)
-		assertEquals(1, progress?.completedDevices)
+		assertEquals(1, progress?.evaluatedDevices)
+		assertEquals(0, progress?.persistedDevices)
 		assertEquals("Bedroom Switch", progress?.currentDeviceName)
 
 		releaseRun.countDown()

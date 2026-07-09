@@ -1,9 +1,10 @@
 package pl.bnowakowski.watchdog.ui
 
 import java.time.Duration
-import com.vaadin.flow.component.button.Button
 import com.vaadin.flow.component.AttachEvent
 import com.vaadin.flow.component.DetachEvent
+import com.vaadin.flow.component.Key
+import com.vaadin.flow.component.button.Button
 import com.vaadin.flow.component.grid.Grid
 import com.vaadin.flow.component.html.Div
 import com.vaadin.flow.component.html.H2
@@ -11,9 +12,11 @@ import com.vaadin.flow.component.html.H3
 import com.vaadin.flow.component.html.Pre
 import com.vaadin.flow.component.html.Span
 import com.vaadin.flow.component.notification.Notification
+import com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout
 import com.vaadin.flow.component.orderedlayout.VerticalLayout
 import com.vaadin.flow.component.shared.Tooltip
+import com.vaadin.flow.component.textfield.IntegerField
 import com.vaadin.flow.data.renderer.ComponentRenderer
 import com.vaadin.flow.router.Route
 import com.vaadin.flow.server.auth.AnonymousAllowed
@@ -39,21 +42,49 @@ class ChecksView(
 	private val currentAppUserService: CurrentAppUserService,
 ) : VerticalLayout() {
 	private val authenticated = currentAppUserService.isAuthenticated()
+	private val runsPageSize = 10
 	private val grid = Grid(CheckRunRow::class.java, false)
+	private val previousPageButton = Button("Previous") { changeRunsPage(-1) }
+	private val nextPageButton = Button("Next") { changeRunsPage(1) }
+	private val pageIndicator = Span()
+	private val pageNumberField = IntegerField().apply {
+		label = "Page"
+		min = 1
+		step = 1
+		isStepButtonsVisible = false
+		value = 1
+		width = "7rem"
+		addKeyDownListener(Key.ENTER, { jumpToRunsPage() })
+	}
+	private val goToPageButton = Button("Go") { jumpToRunsPage() }
+	private val runsPager = HorizontalLayout(previousPageButton, pageIndicator, pageNumberField, goToPageButton, nextPageButton)
 	private val detail = VerticalLayout()
+	private val emptyState = Span("No checks have run yet.")
+	private val detailTitle = H2()
+	private val detailTiming = HorizontalLayout()
+	private val detailSummary = HorizontalLayout()
+	private val liveProgressContainer = Div()
+	private val errorText = Span()
+	private val ruleResultsHeader = H3("Rules results")
+	private val noRulesText = Span("No rules were evaluated.")
+	private val deviceResultsHeader = H3("Device results")
 	private val deviceResultsGrid = Grid(CheckRunDeviceResultRow::class.java, false)
 	private val ruleResultsGrid = Grid(CheckRunRuleResultRow::class.java, false)
+	private var allRuns: List<CheckRunRow> = emptyList()
+	private var currentRunsPage = 0
 	private var selectedRun: CheckRunRow? = null
 	private var finishListener: AutoCloseable? = null
-	private var pollListener: com.vaadin.flow.shared.Registration? = null
+	private var progressListener: AutoCloseable? = null
+	private var expandedRuleRows: Set<Long> = emptySet()
 
 	init {
 		setSizeFull()
 		configureRunsGrid()
+		configureRunsPager()
 		configureDetailGrids()
-		detail.setWidthFull()
+		configureDetail()
 		val runButton = Button("Run check now") { startManualCheck() }.apply { isVisible = authenticated }
-		add(runButton, grid, detail)
+		add(runButton, grid, runsPager, detail)
 		expand(detail)
 		refresh()
 	}
@@ -62,18 +93,25 @@ class ChecksView(
 		super.onAttach(attachEvent)
 		val ui = attachEvent.ui
 		finishListener = progressTracker.addFinishListener {
-			ui.access { refresh() }
-		}
-		pollListener = ui.addPollListener {
-			if (selectedRun?.status == CheckRunStatus.RUNNING || progressTracker.snapshot() != null) {
+			ui.access {
 				refresh()
+				ui.push()
+			}
+		}
+		progressListener = progressTracker.addProgressListener { progress ->
+			val shouldRefresh = progress != null || selectedRun?.status == CheckRunStatus.RUNNING
+			if (shouldRefresh) {
+				ui.access {
+					refresh()
+					ui.push()
+				}
 			}
 		}
 	}
 
 	override fun onDetach(detachEvent: DetachEvent) {
-		pollListener?.remove()
-		pollListener = null
+		progressListener?.close()
+		progressListener = null
 		finishListener?.close()
 		finishListener = null
 		super.onDetach(detachEvent)
@@ -118,6 +156,12 @@ class ChecksView(
 		}
 	}
 
+	private fun configureRunsPager() {
+		runsPager.setWidthFull()
+		runsPager.isPadding = false
+		runsPager.defaultVerticalComponentAlignment = Alignment.CENTER
+	}
+
 	private fun configureDetailGrids() {
 		deviceResultsGrid.addColumn(CheckRunDeviceResultRow::deviceName).setHeader("Device").setAutoWidth(true)
 		deviceResultsGrid.addColumn(CheckRunDeviceResultRow::criticality).setHeader("Criticality")
@@ -128,7 +172,10 @@ class ChecksView(
 		deviceResultsGrid.addColumn(CheckRunDeviceResultRow::skippedRuleCount).setHeader("Skipped")
 		deviceResultsGrid.setAllRowsVisible(true)
 
-		ruleResultsGrid.addColumn(CheckRunRuleResultRow::deviceName).setHeader("Device").setAutoWidth(true)
+		ruleResultsGrid
+			.addColumn(ComponentRenderer { row -> tooltipCell(row.deviceName, "20rem") })
+			.setHeader("Device")
+			.setAutoWidth(true)
 		ruleResultsGrid.addColumn(CheckRunRuleResultRow::groupName).setHeader("Group").setAutoWidth(true)
 		ruleResultsGrid
 			.addColumn(ComponentRenderer { row -> statusCell(row.status) })
@@ -153,23 +200,105 @@ class ChecksView(
 		ruleResultsGrid.addItemClickListener { event ->
 			val row = event.item
 			ruleResultsGrid.setDetailsVisible(row, !ruleResultsGrid.isDetailsVisible(row))
+			expandedRuleRows = if (ruleResultsGrid.isDetailsVisible(row)) {
+				expandedRuleRows + row.id
+			} else {
+				expandedRuleRows - row.id
+			}
 		}
 		ruleResultsGrid.setAllRowsVisible(true)
 	}
 
+	private fun configureDetail() {
+		detail.setWidthFull()
+		detailTiming.setWidthFull()
+		detailSummary.setWidthFull()
+		liveProgressContainer.setWidthFull()
+		errorText.isVisible = false
+		noRulesText.isVisible = false
+		detail.add(
+			emptyState,
+			detailTitle,
+			detailTiming,
+			detailSummary,
+			liveProgressContainer,
+			errorText,
+			ruleResultsHeader,
+			noRulesText,
+			ruleResultsGrid,
+			deviceResultsHeader,
+			deviceResultsGrid,
+		)
+	}
+
 	private fun refresh() {
-		val rows = uiQueries.recentCheckRuns()
-		grid.setItems(rows)
-		val runToShow = selectedRun?.let { selected -> rows.firstOrNull { it.id == selected.id } } ?: rows.firstOrNull()
+		allRuns = uiQueries.recentCheckRuns()
+		val totalPages = totalRunsPages()
+		currentRunsPage = currentRunsPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+		updateRunsGridPage()
+		updateRunsPager()
+		val runToShow = selectedRun?.let { selected -> allRuns.firstOrNull { it.id == selected.id } } ?: allRuns.firstOrNull()
 		if (runToShow == null) {
 			selectedRun = null
-			detail.removeAll()
-			detail.add(Span("No checks have run yet."))
+			expandedRuleRows = emptySet()
+			showEmptyState()
 		} else {
+			val preserveOpenRuleDetails = selectedRun?.id == runToShow.id && expandedRuleRows.isNotEmpty()
+			selectedRun = runToShow
 			grid.select(runToShow)
-			showRun(runToShow)
+			if (!preserveOpenRuleDetails) {
+				showRun(runToShow)
+			}
 		}
 	}
+
+	private fun changeRunsPage(delta: Int) {
+		val nextPage = (currentRunsPage + delta).coerceIn(0, (totalRunsPages() - 1).coerceAtLeast(0))
+		if (nextPage == currentRunsPage) {
+			return
+		}
+		currentRunsPage = nextPage
+		updateRunsGridPage()
+		updateRunsPager()
+	}
+
+	private fun jumpToRunsPage() {
+		val requestedPage = pageNumberField.value ?: (currentRunsPage + 1)
+		val nextPage = (requestedPage - 1).coerceIn(0, (totalRunsPages() - 1).coerceAtLeast(0))
+		if (nextPage == currentRunsPage) {
+			updateRunsPager()
+			return
+		}
+		currentRunsPage = nextPage
+		updateRunsGridPage()
+		updateRunsPager()
+	}
+
+	private fun updateRunsGridPage() {
+		val fromIndex = (currentRunsPage * runsPageSize).coerceAtMost(allRuns.size)
+		val toIndex = (fromIndex + runsPageSize).coerceAtMost(allRuns.size)
+		grid.setItems(allRuns.subList(fromIndex, toIndex))
+	}
+
+	private fun updateRunsPager() {
+		val totalPages = totalRunsPages()
+		val hasPages = allRuns.isNotEmpty()
+		runsPager.isVisible = hasPages
+		previousPageButton.isEnabled = currentRunsPage > 0
+		nextPageButton.isEnabled = currentRunsPage + 1 < totalPages
+		pageNumberField.max = totalPages
+		pageNumberField.value = if (hasPages) currentRunsPage + 1 else 1
+		pageNumberField.isEnabled = hasPages
+		goToPageButton.isEnabled = hasPages
+		pageIndicator.text = if (hasPages) {
+			"Page ${currentRunsPage + 1} of $totalPages"
+		} else {
+			""
+		}
+	}
+
+	private fun totalRunsPages(): Int =
+		((allRuns.size + runsPageSize - 1) / runsPageSize).coerceAtLeast(1)
 
 	private fun showRun(run: CheckRunRow) {
 		selectedRun = run
@@ -177,38 +306,63 @@ class ChecksView(
 		val ruleRows = uiQueries.checkRunRuleResults(run.id)
 		val liveProgress = progressTracker.snapshot()?.takeIf { it.checkRunId == run.id }
 
+		emptyState.isVisible = false
 		deviceResultsGrid.setItems(deviceRows)
 		ruleResultsGrid.setItems(ruleRows)
-
-		detail.removeAll()
-		detail.add(
-			H2("Check #${run.id}"),
-			HorizontalLayout(
-				Span("${run.triggerType} ${run.status} / started"),
-				UiDateTimes.relativeCell(run.startedAt),
-				Span("/ finished"),
-				UiDateTimes.relativeCell(run.finishedAt),
-			),
-			HorizontalLayout(
-				summary("Devices", (liveProgress?.totalDevices ?: summaryValue(run.summary, "devices")).toString()),
-				summary("Healthy", summaryValue(run.summary, "healthy").toString()),
-				summary("Skipped", summaryValue(run.summary, "skipped").toString()),
-				summary("Needs attention", deviceRows.count { it.status.name !in setOf("HEALTHY", "SKIPPED") }.toString()),
-				summary("Rules passed", summaryValue(run.summary, "rules_match").toString()),
-				summary("Rules failed", (summaryValue(run.summary, "rules_mismatch") + summaryValue(run.summary, "rules_error")).toString()),
-				summary("Rules skipped", summaryValue(run.summary, "rules_skipped").toString()),
-			).apply { setWidthFull() },
+		restoreExpandedRuleRows(ruleRows)
+		detailTitle.text = "Check #${run.id}"
+		detailTiming.removeAll()
+		detailTiming.add(
+			Span("${run.triggerType} ${run.status} / started"),
+			UiDateTimes.relativeCell(run.startedAt),
+			Span("/ finished"),
+			UiDateTimes.relativeCell(run.finishedAt),
 		)
+		detailSummary.removeAll()
+		detailSummary.add(
+			summary("Devices", (liveProgress?.totalDevices ?: summaryValue(run.summary, "devices")).toString()),
+			summary("Healthy", summaryValue(run.summary, "healthy").toString()),
+			summary("Skipped", summaryValue(run.summary, "skipped").toString()),
+			summary("Needs attention", deviceRows.count { it.status.name !in setOf("HEALTHY", "SKIPPED") }.toString()),
+			summary("Rules passed", summaryValue(run.summary, "rules_match").toString()),
+			summary("Rules failed", (summaryValue(run.summary, "rules_mismatch") + summaryValue(run.summary, "rules_error")).toString()),
+			summary("Rules skipped", summaryValue(run.summary, "rules_skipped").toString()),
+		)
+		liveProgressContainer.removeAll()
+		liveProgressContainer.isVisible = liveProgress != null
 		if (liveProgress != null) {
-			detail.add(liveProgressSection(liveProgress, deviceRows))
+			liveProgressContainer.add(liveProgressSection(liveProgress, deviceRows))
 		}
-		run.summary?.get("error")?.text()?.let { detail.add(Span("Error: $it")) }
-		detail.add(
-			H3("Rules results"),
-			if (ruleRows.isEmpty()) Span("No rules were evaluated.") else ruleResultsGrid,
-			H3("Device results"),
-			deviceResultsGrid,
-		)
+		val error = run.summary?.get("error")?.text()
+		errorText.text = error?.let { "Error: $it" } ?: ""
+		errorText.isVisible = error != null
+		noRulesText.isVisible = ruleRows.isEmpty()
+		ruleResultsGrid.isVisible = ruleRows.isNotEmpty()
+		deviceResultsGrid.isVisible = true
+	}
+
+	private fun restoreExpandedRuleRows(ruleRows: List<CheckRunRuleResultRow>) {
+		val visibleRowIds = ruleRows.map { it.id }.toSet()
+		expandedRuleRows = expandedRuleRows.intersect(visibleRowIds)
+		ruleRows.forEach { row ->
+			ruleResultsGrid.setDetailsVisible(row, row.id in expandedRuleRows)
+		}
+	}
+
+	private fun showEmptyState() {
+		emptyState.isVisible = true
+		detailTitle.text = ""
+		detailTiming.removeAll()
+		detailSummary.removeAll()
+		liveProgressContainer.removeAll()
+		liveProgressContainer.isVisible = false
+		errorText.text = ""
+		errorText.isVisible = false
+		noRulesText.isVisible = false
+		ruleResultsGrid.setItems(emptyList())
+		ruleResultsGrid.isVisible = false
+		deviceResultsGrid.setItems(emptyList())
+		deviceResultsGrid.isVisible = false
 	}
 
 	private fun liveProgressSection(progress: CheckRunProgress, deviceRows: List<CheckRunDeviceResultRow>): VerticalLayout {

@@ -96,7 +96,7 @@ class CheckRunBackgroundRunnerTest {
 		val tracker = CheckRunProgressTracker()
 		val finishedRuns = mutableListOf<Long>()
 		val listener = tracker.addFinishListener(finishedRuns::add)
-		tracker.start(42, CheckRunTriggerType.MANUAL, 1, Instant.parse("2026-06-30T18:00:00Z"))
+		tracker.start(42, CheckRunTriggerType.MANUAL, listOf("Bedroom Switch"), Instant.parse("2026-06-30T18:00:00Z"))
 
 		tracker.finish(42)
 		listener.close()
