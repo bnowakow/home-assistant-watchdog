@@ -87,6 +87,23 @@ class CheckEvaluator(
 			}
 
 			val adjustedSnapshot = requireNotNull(snapshots[view]).adjustHomeAssistantUnavailable(device)
+			if (!adjustedSnapshot.available) {
+				val message = "Active check received no usable available device state."
+				return@map EvaluatedDeviceCheck(
+					device = device,
+					status = DeviceCheckStatus.OFFLINE,
+					snapshot = adjustedSnapshot,
+					checkedAt = checkedAt,
+					ruleResults = view.rules.map {
+						EvaluatedRuleCheck(
+							effectiveRule = it,
+							status = RuleCheckStatus.ERROR,
+							message = message,
+						)
+					},
+					message = message,
+				)
+			}
 			val ruleResults = view.rules.map { evaluateRule(it, adjustedSnapshot) }
 			val deviceStatus = deviceStatus(adjustedSnapshot, ruleResults)
 

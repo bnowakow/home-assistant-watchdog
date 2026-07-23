@@ -48,18 +48,6 @@ class Zigbee2MqttDeviceProviderTest {
 	}
 
 	@Test
-	fun `does not report cached device as available when bridge health is unknown`() {
-		cache.updateBridgeDevices(
-			"""[{"ieee_address":"0xabc","friendly_name":"Bedroom Switch","definition":{"model":"TS0012"}}]"""
-				.toByteArray(),
-		)
-		cache.updateAvailability("Bedroom Switch", "online".toByteArray())
-		cache.updateDeviceState("Bedroom Switch", """{"state_right":"ON"}""".toByteArray())
-
-		assertFalse(provider.readSnapshot(device()).available)
-	}
-
-	@Test
 	fun `uses Zigbee2MQTT device last seen in snapshot when present`() {
 		cache.updateBridgeDevices(
 			"""[{"ieee_address":"0xabc","friendly_name":"Bedroom Switch","definition":{"model":"TS0012"}}]"""
