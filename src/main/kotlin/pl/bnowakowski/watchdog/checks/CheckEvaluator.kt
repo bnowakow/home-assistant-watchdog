@@ -182,7 +182,9 @@ class CheckEvaluator(
 			runCatching { provider.triggerActiveChecks(pendingViews.map { it.device }) }
 			val refreshedSnapshots = awaitSnapshotUpdates(
 				provider = provider,
-				baselines = pendingViews.associateWith { baselineSnapshots.getValue(it).lastSeenAt },
+				baselines = pendingViews.associateWith {
+					baselineSnapshots.getValue(it).receivedAt ?: baselineSnapshots.getValue(it).lastSeenAt
+				},
 				timeout = timeout,
 			)
 			if (refreshedSnapshots.isNotEmpty()) {
@@ -248,7 +250,7 @@ class CheckEvaluator(
 		while (true) {
 			pendingViews.forEach { view ->
 				val snapshot = provider.readSnapshot(view.device)
-				if (isUpdated(snapshot.lastSeenAt, baselines.getValue(view))) {
+				if (isUpdated(snapshot.receivedAt ?: snapshot.lastSeenAt, baselines.getValue(view))) {
 					refreshedSnapshots[view] = snapshot
 				}
 			}

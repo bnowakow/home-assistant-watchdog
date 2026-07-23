@@ -28,6 +28,8 @@ data class DeviceSnapshot(
 	val observedAt: Instant,
 	val available: Boolean,
 	val lastSeenAt: Instant? = null,
+	/** Timestamp of the provider message received by this application. */
+	val receivedAt: Instant? = lastSeenAt,
 	val batteryLevel: Double? = null,
 	val payload: JsonNode = JsonNodeFactory.instance.objectNode(),
 	val properties: Map<DevicePropertyRef, JsonNode> = emptyMap(),
