@@ -9,6 +9,7 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import pl.bnowakowski.watchdog.domain.PowerSource
 import pl.bnowakowski.watchdog.domain.ProviderType
@@ -25,6 +26,7 @@ class Zigbee2MqttStateCache(
 	private val objectMapper: ObjectMapper,
 	private val clock: Clock = Clock.systemUTC(),
 ) {
+	private val logger = LoggerFactory.getLogger(javaClass)
 	private val discoveredByIeeeAddress = ConcurrentHashMap<String, DiscoveredZigbeeDevice>()
 	private val discoveredByFriendlyName = ConcurrentHashMap<String, DiscoveredZigbeeDevice>()
 	private val statesByFriendlyName = ConcurrentHashMap<String, ZigbeeDeviceState>()
@@ -96,6 +98,10 @@ class Zigbee2MqttStateCache(
 	}
 
 	fun updateDeviceState(friendlyName: String, payload: ByteArray) {
+		// Keep the original MQTT message in the mounted application log.  Zigbee2MQTT
+		// commonly sends endpoint updates as partial JSON objects, so this is needed
+		// to determine whether a later state replaced or merely supplemented state.
+		logger.info("Zigbee2MQTT device payload friendlyName={} payload={}", friendlyName, payload.decodeToString())
 		val root = objectMapper.readTree(payload)
 		val now = clock.instant()
 		val lastSeenAt = root.deviceLastSeenAt() ?: now
